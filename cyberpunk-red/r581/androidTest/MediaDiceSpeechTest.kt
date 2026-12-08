@@ -226,6 +226,21 @@ class MediaDiceSpeechTest {
    }
   }
  @Test fun fR583GameRulesDurabilityAndNoFreeRewards() {
+  // R584 campaign audit: deterministic boundaries of the exact native helper.
+  val stopped = CpredAdventureDamageMath.calculate(11, 11, "ranged", false, false, false)
+  assertEquals(CpredAdventureDamageMath.Result(11, 0, 0, 0), stopped)
+  assertEquals(CpredAdventureDamageMath.Result(11, 3, 1, 0),
+    CpredAdventureDamageMath.calculate(14, 11, "ranged", false, false, false))
+  assertEquals(CpredAdventureDamageMath.Result(15, 0, 0, 5),
+    CpredAdventureDamageMath.calculate(12, 15, "ranged", false, false, true))
+  assertEquals(CpredAdventureDamageMath.Result(11, 0, 0, 0),
+    CpredAdventureDamageMath.calculate(10, 11, "brawling", true, false, false))
+  assertEquals(CpredAdventureDamageMath.Result(6, 4, 1, 0),
+    CpredAdventureDamageMath.calculate(10, 11, "melee", true, false, false))
+  assertEquals(CpredAdventureDamageMath.Result(6, 4, 1, 0),
+    CpredAdventureDamageMath.calculate(10, 11, "martial_arts", true, false, false))
+  assertEquals(CpredAdventureDamageMath.Result(11, 3, 2, 0),
+    CpredAdventureDamageMath.calculate(14, 11, "ranged", false, true, false))
   val id = "cpred_r583_guards"
   val db = androidx.room.Room.databaseBuilder(ctx, CyberpunkCharacterDatabase::class.java,
     "cyberpunk-red-adapter.sqlite3").allowMainThreadQueries().build()

@@ -3335,21 +3335,19 @@ class BarbaraRuntime(private val context: Context) {
                 val armorObj = c.optJSONObject("armor")
                 val bodyArmor = armorObj?.optJSONObject("body")
                 val currentSp = bodyArmor?.optInt("sp", derived.optInt("sp", 0)) ?: derived.optInt("sp", 0)
-                val isMelee = action.optBoolean("isMelee", action.optString("attackType") in listOf("melee", "brawling", "martial_arts"))
+                val attackType = action.optString("attackType")
+                val isMelee = action.optBoolean("isMelee", attackType in listOf("melee", "martial_arts"))
                 val isAp = action.optBoolean("armorPiercing", action.optBoolean("isAp", false))
-                val effectiveSp = if (isMelee) (currentSp + 1) / 2 else currentSp
-
-                var penetratingDamage = 0
-                var spAblation = 0
-                var critBonusHp = 0
+                val damageMath = CpredAdventureDamageMath.calculate(rawDamage, currentSp, attackType,
+                    isMelee, isAp, eval.isCriticalInjuryTrigger)
+                val effectiveSp = damageMath.effectiveSp
+                val penetratingDamage = damageMath.penetration
+                val spAblation = damageMath.ablation
+                val critBonusHp = damageMath.criticalBonus
                 var critName: String? = null
                 var critEffect: String? = null
 
-                if (rawDamage > effectiveSp) {
-                    penetratingDamage = rawDamage - effectiveSp
-                    spAblation = if (isAp) 2 else 1
-                    if (eval.isCriticalInjuryTrigger) {
-                        critBonusHp = 5
+                if (eval.isCriticalInjuryTrigger) {
                         val critRoll = kotlin.random.Random.nextInt(1, 7) + kotlin.random.Random.nextInt(1, 7)
                         val (injName, injEff) = when (critRoll) {
                             2 -> "Dismembered Arm" to "Braço decepado. Solta itens e não pode usar o braço."
@@ -3366,7 +3364,6 @@ class BarbaraRuntime(private val context: Context) {
                         }
                         critName = injName
                         critEffect = injEff
-                    }
                 }
 
                 val totalHpLoss = penetratingDamage + critBonusHp
@@ -4203,4 +4200,22 @@ class BarbaraRuntime(private val context: Context) {
         return updaterStatus().put("rolledBack", true)
     }
 
+}
+
+// Pure deterministic Core damage arithmetic for the canonical adventure host.
+// Brawling uses full SP; melee weapons and martial arts use half SP (rounded up).
+// A critical injury deals five bonus HP damage independently of penetration.
+object CpredAdventureDamageMath {
+    data class Result(val effectiveSp: Int, val penetration: Int, val ablation: Int, val criticalBonus: Int)
+    fun calculate(rawDamage: Int, sp: Int, attackType: String, isMelee: Boolean,
+                  armorPiercing: Boolean, critical: Boolean): Result {
+        val type = attackType.trim().lowercase().replace('-', '_').replace(' ', '_')
+        val brawling = type in setOf("brawling", "brawl", "briga")
+        val halfSp = !brawling && (isMelee || type in setOf("melee", "melee_weapon", "martial_arts"))
+        val armor = sp.coerceAtLeast(0)
+        val effective = if (halfSp) (armor + 1) / 2 else armor
+        val penetration = (rawDamage - effective).coerceAtLeast(0)
+        val ablation = if (penetration > 0) minOf(armor, if (armorPiercing) 2 else 1) else 0
+        return Result(effective, penetration, ablation, if (critical) 5 else 0)
+    }
 }
