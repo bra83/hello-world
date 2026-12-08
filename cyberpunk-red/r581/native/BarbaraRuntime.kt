@@ -3248,11 +3248,7 @@ class BarbaraRuntime(private val context: Context) {
         // Wound state modifier (Core Book p. 186): Seriously Wounded = -2, Mortally Wounded = -4
         val maxHp = derived.optInt("maxHp", c.optInt("maxHp", 40))
         val currentHp = derived.optInt("hp", c.optInt("hp", maxHp))
-        val woundPenalty = when {
-            currentHp <= 0 -> -4
-            currentHp <= (maxHp + 1) / 2 -> -2
-            else -> 0
-        }
+        val woundPenalty = CpredAdventureDamageMath.woundPenalty(currentHp, maxHp)
 
         fun skillRank(name: String): Int {
             val key = name.trim().lowercase().replace(" ", "_")
@@ -3319,27 +3315,43 @@ class BarbaraRuntime(private val context: Context) {
                 val combatCampaign = campaignStateOf(c)
                 val combatLedger = combatCampaign.optJSONObject("combatReceiptsV3")
                     ?: JSONObject().also { combatCampaign.put("combatReceiptsV3", it) }
+                val formula = action.optString("formula", if (action.has("damageDice")) "${action.optInt("damageDice", 0)}d6" else "3d6").trim().lowercase()
+                val attackType = action.optString("attackType").trim().lowercase()
+                val isMelee = action.optBoolean("isMelee", attackType in listOf("melee", "martial_arts"))
+                val isAp = action.optBoolean("armorPiercing", action.optBoolean("isAp", false))
+                val location = action.optString("hitLocation", if (action.optBoolean("aimedHead", false)) "head" else "body").trim().lowercase()
+                if (location !in setOf("body", "head") || (action.optBoolean("aimedHead", false) && location != "head"))
+                    return JSONObject().put("ok", false).put("resolved", false).put("blocked", true).put("reason", "INVALID_DAMAGE_LOCATION")
+                val request = JSONObject().put("formula", formula).put("attackType", attackType)
+                    .put("isMelee", isMelee).put("armorPiercing", isAp).put("hitLocation", location)
                 val prior = combatLedger.optJSONObject(txKey)
                 if (prior != null) {
-                    if (prior.optString("type") != type) return JSONObject().put("ok", false)
+                    val original = prior.optJSONObject("damageRequest")
+                    val matches = if (original != null) {
+                        original.optString("formula") == formula && original.optString("attackType") == attackType &&
+                            original.optBoolean("isMelee") == isMelee && original.optBoolean("armorPiercing") == isAp &&
+                            original.optString("hitLocation") == location
+                    } else prior.optString("formula").trim().lowercase() == formula && location == "body" &&
+                        attackType.isBlank() && !isMelee && !isAp
+                    if (prior.optString("type") != type || !matches) return JSONObject().put("ok", false)
                         .put("resolved", false).put("blocked", true).put("reason", "COMBAT_ACTION_ID_REUSED")
                     return JSONObject(prior.toString()).put("replayed", true)
                 }
-                val formula = action.optString("formula", if (action.has("damageDice")) "${action.getInt("damageDice")}d6" else "3d6")
-                if (!Regex("""^\d{1,2}d6([+-]\d{1,4})?$""").matches(formula.trim().lowercase())) {
+                if (!Regex("""^[1-9]\d?d6([+-]\d{1,4})?$""").matches(formula)) {
                     return JSONObject().put("ok", false).put("resolved", false).put("blocked", true)
                         .put("reason", "INVALID_CANONICAL_DAMAGE_DICE")
                 }
                 val eval = evaluateDiceExpression(formula)
                 val rawDamage = eval.total
-                val armorObj = c.optJSONObject("armor")
-                val bodyArmor = armorObj?.optJSONObject("body")
-                val currentSp = bodyArmor?.optInt("sp", derived.optInt("sp", 0)) ?: derived.optInt("sp", 0)
-                val attackType = action.optString("attackType")
-                val isMelee = action.optBoolean("isMelee", attackType in listOf("melee", "martial_arts"))
-                val isAp = action.optBoolean("armorPiercing", action.optBoolean("isAp", false))
-                val damageMath = CpredAdventureDamageMath.calculate(rawDamage, currentSp, attackType,
+                val armorObj = c.optJSONObject("armor") ?: JSONObject().also { c.put("armor", it) }
+                val fallbackSp = if (location == "head") derived.optInt("headSp", 0) else derived.optInt("sp", 0)
+                val targetArmor = armorObj.optJSONObject(location) ?: JSONObject().put("sp", fallbackSp).also { armorObj.put(location, it) }
+                val currentSp = targetArmor.optInt("sp", fallbackSp).coerceAtLeast(0)
+                val baseDamage = CpredAdventureDamageMath.calculate(rawDamage, currentSp, attackType,
                     isMelee, isAp, eval.isCriticalInjuryTrigger)
+                val criticalTriggered = eval.isCriticalInjuryTrigger || (currentHp <= 0 && baseDamage.penetration > 0)
+                val damageMath = if (criticalTriggered == eval.isCriticalInjuryTrigger) baseDamage else
+                    CpredAdventureDamageMath.calculate(rawDamage, currentSp, attackType, isMelee, isAp, criticalTriggered)
                 val effectiveSp = damageMath.effectiveSp
                 val penetratingDamage = damageMath.penetration
                 val spAblation = damageMath.ablation
@@ -3347,54 +3359,42 @@ class BarbaraRuntime(private val context: Context) {
                 var critName: String? = null
                 var critEffect: String? = null
 
-                if (eval.isCriticalInjuryTrigger) {
-                        val critRoll = kotlin.random.Random.nextInt(1, 7) + kotlin.random.Random.nextInt(1, 7)
-                        val (injName, injEff) = when (critRoll) {
-                            2 -> "Dismembered Arm" to "Braço decepado. Solta itens e não pode usar o braço."
-                            3 -> "Dismembered Leg" to "Perna decepada. MOVE reduzido à metade, não pode pular."
-                            4 -> "Broken Ribs" to "Costelas quebradas. Sofre dano ao se mover mais de 4m."
-                            5 -> "Broken Arm" to "Braço quebrado. Não pode empunhar armas de duas mãos."
-                            6 -> "Foreign Object" to "Objeto estranho alojado. Sofre 1 de dano ao se mover mais de 4m."
-                            7 -> "Whiplash" to "Efeito chicote. Sofre -2 em todas as ações por 1 rodada."
-                            8 -> "Cracked Skull" to "Crânio rachado. Dano adicional à cabeça."
-                            9 -> "Damaged Eye" to "Olho danificado. -2 em ações de mira e percepção visual."
-                            10 -> "Concussion" to "Concussão. -2 em todas as ações baseadas em INT e Reflexos."
-                            11 -> "Torn Muscle" to "Músculo rompido. -2 em ações de combate corpo a corpo."
-                            else -> "Spinal Injury" to "Lesão espinhal. Prone e não pode se levantar sem ação."
-                        }
-                        critName = injName
-                        critEffect = injEff
+                var critRoll: Int? = null
+                if (criticalTriggered) {
+                    val rolled = kotlin.random.Random.nextInt(1, 7) + kotlin.random.Random.nextInt(1, 7)
+                    critRoll = rolled
+                    val injury = CpredAdventureDamageMath.injury(location, rolled)
+                    critName = injury.first
+                    critEffect = injury.second
                 }
 
-                val totalHpLoss = penetratingDamage + critBonusHp
+                val totalHpLoss = CpredAdventureDamageMath.hpLoss(penetratingDamage, critBonusHp, location == "head")
                 val newHp = maxOf(0, currentHp - totalHpLoss)
                 val newSp = maxOf(0, currentSp - spAblation)
 
                 derived.put("hp", newHp)
-                derived.put("sp", newSp)
+                derived.put(if (location == "head") "headSp" else "sp", newSp)
                 c.put("hp", newHp)
-                if (bodyArmor != null) bodyArmor.put("sp", newSp)
+                targetArmor.put("sp", newSp)
 
                 if (critName != null) {
                     val injuries = derived.optJSONArray("criticalInjuries") ?: JSONArray().also { derived.put("criticalInjuries", it) }
-                    injuries.put(JSONObject().put("name", critName).put("effect", critEffect).put("atEpochMs", System.currentTimeMillis()))
+                    injuries.put(JSONObject().put("name", critName).put("effect", critEffect)
+                        .put("location", location).put("roll", critRoll).put("atEpochMs", System.currentTimeMillis()))
                 }
 
-                val newWoundState = when {
-                    newHp <= 0 -> "Mortally Wounded"
-                    newHp <= (maxHp + 1) / 2 -> "Seriously Wounded"
-                    newHp < maxHp -> "Lightly Wounded"
-                    else -> "Unhurt"
-                }
+                val newWoundState = CpredAdventureDamageMath.woundState(newHp, maxHp)
                 derived.put("woundState", newWoundState)
 
                 val receipt = JSONObject()
                     .put("ok", true).put("resolved", true).put("blocked", false)
                     .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
-                    .put("formula", formula).put("rolls", JSONArray(eval.rolls)).put("rawDamage", rawDamage)
+                    .put("formula", formula).put("damageRequest", request).put("hitLocation", location)
+                    .put("totalHpLoss", totalHpLoss).put("rolls", JSONArray(eval.rolls)).put("rawDamage", rawDamage)
                     .put("spBefore", currentSp).put("effectiveSp", effectiveSp).put("spAblated", spAblation).put("spAfter", newSp)
                     .put("penetratingDamage", penetratingDamage).put("critBonusHp", critBonusHp)
-                    .put("criticalInjuryTriggered", eval.isCriticalInjuryTrigger).put("criticalInjuryName", critName ?: JSONObject.NULL)
+                    .put("criticalInjuryTriggered", criticalTriggered).put("criticalInjuryRoll", critRoll ?: JSONObject.NULL)
+                    .put("criticalInjuryName", critName ?: JSONObject.NULL)
                     .put("criticalInjuryEffect", critEffect ?: JSONObject.NULL)
                     .put("hpBefore", currentHp).put("hpAfter", newHp).put("maxHp", maxHp).put("woundState", newWoundState)
                     .put("passed", true).put("outcome", "RESOLVED").put("persisted", true)
@@ -3467,7 +3467,11 @@ class BarbaraRuntime(private val context: Context) {
                     ?: JSONObject().also { state.put("actionReceiptsV3", it) }
                 val replay = ledger.optJSONObject(key)
                 if (replay != null) {
-                    if (replay.optString("operation") != operation || replay.optString("netTurnId") != turnId)
+                    if (replay.optString("operation") != operation || replay.optString("netTurnId") != turnId ||
+                        replay.optString("architectureId") != archId ||
+                        (replay.has("floor") && replay.optInt("floor") != action.optInt("floor", 0)) ||
+                        (replay.has("targetId") && replay.optString("targetId") != action.optString("targetId")) ||
+                        (operation in basicChecks && replay.optInt("dv") != action.optInt("dv", action.optInt("difficulty", 0))))
                         return denyNet("NET_TRANSACTION_CONFLICT")
                     return JSONObject(replay.toString()).put("replayed", true)
                 }
@@ -3478,7 +3482,12 @@ class BarbaraRuntime(private val context: Context) {
                     else -> 5
                 }
                 val existingTurn = state.optString("activeTurnId")
+                if (state.optBoolean("jackedIn", false) && state.optString("activeArchitecture") != archId)
+                    return denyNet("NET_ARCHITECTURE_SWITCH_WHILE_CONNECTED")
+                val closedTurns = state.optJSONObject("closedNetTurns") ?: JSONObject().also { state.put("closedNetTurns", it) }
                 if (existingTurn != turnId) {
+                    if (closedTurns.optBoolean(turnId, false)) return denyNet("NET_TURN_ALREADY_CLOSED")
+                    if (existingTurn.isNotBlank()) closedTurns.put(existingTurn, true)
                     state.put("activeTurnId", turnId)
                     state.put("actionsRemaining", budget)
                 }
@@ -3545,6 +3554,7 @@ class BarbaraRuntime(private val context: Context) {
                 val receipt = JSONObject().put("ok", true).put("resolved", true).put("blocked", false)
                     .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
                     .put("architectureId", archId).put("operation", operation).put("netTurnId", turnId)
+                    .put("floor", floor).put("targetId", action.optString("targetId"))
                     .put("interfaceRank", interfaceRank).put("netActionsBudget", budget)
                     .put("actionsRemaining", newRemaining).put("roll", d10.total).put("total", total)
                     .put("dv", dv).put("passed", passed).put("persisted", true)
@@ -3577,29 +3587,32 @@ class BarbaraRuntime(private val context: Context) {
                     .put("reason", "WORLD_TIME_IDEMPOTENCY_KEY_REQUIRED")
                 val receipts = campaignStateOf(c).optJSONObject("worldTimeReceiptsV3")
                     ?: JSONObject().also { campaignStateOf(c).put("worldTimeReceiptsV3", it) }
+                val minutes = action.optLong("minutes", action.optLong("advanceMinutes", action.optInt("days", 0).toLong() * 1440L))
+                if (minutes !in 1L..5256000L) return JSONObject().put("ok", false).put("resolved", false)
+                    .put("blocked", true).put("reason", "INVALID_WORLD_TIME_ADVANCE")
                 val existingTx = receipts.optJSONObject(idempotencyKey)
-                if (existingTx != null) return JSONObject(existingTx.toString()).put("replayed", true)
-                val previousVersion = walletPrefs.getString("clock_tx:$idempotencyKey", null)
-                if (previousVersion != null) return JSONObject(previousVersion).put("replayed", true)
-                val minutes = action.optInt("minutes", action.optInt("advanceMinutes", action.optInt("days", 0) * 1440).coerceAtLeast(1))
-                val clock = normalizedWorldClock(c)
-                val prevElapsed = clock.optLong("elapsedMinutes", 0L)
-                val newElapsed = prevElapsed + minutes
-                clock.put("elapsedMinutes", newElapsed)
-                clock.put("elapsedSeconds", newElapsed * 60L)
-                val day = (newElapsed / 1440L) + 1L
-                clock.put("day", day)
-
-                val daysAdvanced = (minutes / 1440).toInt()
-                if (daysAdvanced > 0) {
-                    applyRestHealing(c, daysAdvanced)
+                if (existingTx != null) {
+                    if (existingTx.has("requestedMinutes") && existingTx.optLong("requestedMinutes") != minutes)
+                        return JSONObject().put("ok", false).put("resolved", false).put("blocked", true).put("reason", "WORLD_TIME_IDEMPOTENCY_CONFLICT")
+                    return JSONObject(existingTx.toString()).put("replayed", true)
                 }
+                // Legacy preference keys were global; never replay another character's receipt.
+                if (walletPrefs.getString("clock_tx:$idempotencyKey", null) != null)
+                    return JSONObject().put("ok", false).put("resolved", false).put("blocked", true).put("reason", "LEGACY_CLOCK_RECEIPT_REQUIRES_REVIEW")
+                val clock = normalizedWorldClock(c)
+                val nextClock = clockAtElapsedSeconds(clock, clock.optLong("elapsedSeconds") + minutes * 60L)
+                campaignStateOf(c).put("worldClock", nextClock)
+                val newElapsed = nextClock.optLong("elapsedMinutes")
+                val day = nextClock.optLong("day")
+                val daysAdvanced = (minutes / 1440L).toInt()
+                // Mere passage of time is not full rest. Healing is a separate explicit rule action.
                 expireStreetDrugsForClock(c, newElapsed)
 
                 val res = JSONObject()
                     .put("ok", true).put("resolved", true).put("blocked", false)
                     .put("authority", "barbara-world-clock").put("actionId", actionId).put("type", type)
-                    .put("elapsedMinutes", newElapsed).put("daysAdvanced", daysAdvanced).put("day", day)
+                    .put("elapsedMinutes", newElapsed).put("elapsedSeconds", nextClock.optLong("elapsedSeconds"))
+                    .put("requestedMinutes", minutes).put("daysAdvanced", daysAdvanced).put("day", day)
                     .put("passed", true).put("outcome", "TIME_ADVANCED").put("persisted", true)
 
                 receipts.put(idempotencyKey, res)
@@ -4207,6 +4220,48 @@ class BarbaraRuntime(private val context: Context) {
 // A critical injury deals five bonus HP damage independently of penetration.
 object CpredAdventureDamageMath {
     data class Result(val effectiveSp: Int, val penetration: Int, val ablation: Int, val criticalBonus: Int)
+    fun woundState(hp: Int, maxHp: Int): String = when {
+        hp <= 0 -> "Mortally Wounded"
+        hp < (maxHp.toLong() + 1L) / 2L -> "Seriously Wounded"
+        hp < maxHp -> "Lightly Wounded"
+        else -> "Unhurt"
+    }
+    fun woundPenalty(hp: Int, maxHp: Int): Int = when (woundState(hp, maxHp)) {
+        "Mortally Wounded" -> -4
+        "Seriously Wounded" -> -2
+        else -> 0
+    }
+    fun hpLoss(penetration: Int, criticalBonus: Int, head: Boolean): Int =
+        penetration * (if (head) 2 else 1) + criticalBonus
+    // IDs follow the separate core body/head tables; effect text is descriptive, not an automated modifier.
+    fun injury(location: String, roll: Int): Pair<String, String> {
+        require(roll in 2..12)
+        return if (location == "head") when (roll) {
+            2 -> "Lost Eye" to "Olho perdido"
+            3 -> "Brain Injury" to "Lesão cerebral"
+            4 -> "Damaged Eye" to "Olho danificado"
+            5 -> "Concussion" to "Concussão"
+            6 -> "Broken Jaw" to "Mandíbula quebrada"
+            7 -> "Foreign Object" to "Objeto estranho na cabeça"
+            8 -> "Whiplash" to "Lesão cervical"
+            9 -> "Cracked Skull" to "Crânio rachado"
+            10 -> "Damaged Ear" to "Ouvido danificado"
+            11 -> "Crushed Windpipe" to "Traqueia esmagada"
+            else -> "Lost Ear" to "Orelha perdida"
+        } else when (roll) {
+            2 -> "Dismembered Arm" to "Braço decepado"
+            3 -> "Dismembered Hand" to "Mão decepada"
+            4 -> "Collapsed Lung" to "Pulmão colapsado"
+            5 -> "Broken Ribs" to "Costelas quebradas"
+            6 -> "Broken Arm" to "Braço quebrado"
+            7 -> "Foreign Object" to "Objeto estranho no corpo"
+            8 -> "Broken Leg" to "Perna quebrada"
+            9 -> "Torn Muscle" to "Músculo rompido"
+            10 -> "Spinal Injury" to "Lesão espinhal"
+            11 -> "Crushed Fingers" to "Dedos esmagados"
+            else -> "Dismembered Leg" to "Perna decepada"
+        }
+    }
     fun calculate(rawDamage: Int, sp: Int, attackType: String, isMelee: Boolean,
                   armorPiercing: Boolean, critical: Boolean): Result {
         val type = attackType.trim().lowercase().replace('-', '_').replace(' ', '_')
