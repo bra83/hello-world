@@ -38,7 +38,7 @@ export class AdventureRegistry extends Core.AdventureRegistry {
 }
 
 export class AdventureRuntime extends Core.AdventureRuntime {
-  constructor(module,options={}){super(module,{...options,validator:options.validator||new AdventureValidator()})}
+  constructor(module,options={}){super(module,{...options,validator:options.validator||new AdventureValidator()});this.inFlightEvents=new WeakMap()}
 
   async resolveRuleActions(actions,{event=null,context={}}={}){
     this.requireState();
@@ -104,12 +104,18 @@ export class AdventureRuntime extends Core.AdventureRuntime {
 
   async processEvent(event,context={}){
     this.requireState();this.state.lastEventAt=new Date().toISOString();
+    const state=this.state;
+    let inFlight=this.inFlightEvents.get(state);
+    if(!inFlight){inFlight=new Set();this.inFlightEvents.set(state,inFlight)}
     const matched=this.matchingEvents(event,context),results=[];
     for(const ev of matched){
       const policy=norm(ev.repeatPolicy||'ONCE').toUpperCase(),already=this.state.triggeredEventIds.includes(ev.id);
       // Earlier events in the same batch may have invalidated later prerequisites.
       if(!this.conditionEngine.all(ev.prerequisites,this.state,{...context,event}))continue;
-      if((policy==='ONCE'||policy==='UNTIL_SUCCESS')&&already)continue;
+      const once=policy==='ONCE'||policy==='UNTIL_SUCCESS';
+      if(once&&(already||inFlight.has(ev.id)))continue;
+      if(once)inFlight.add(ev.id);
+      try{
       const ruleResults=await this.resolveRuleActions(ev.ruleActions,{event:ev,context:{...context,event}});
       const requiredBlocked=ruleResults.some((r,index)=>list(ev.ruleActions)[index]?.required!==false&&(r?.ok!==true||r?.resolved!==true||r?.blocked===true||r?.passed===false||r?.success===false));
       if(requiredBlocked){results.push({eventId:ev.id,repeatPolicy:policy,ruleActions:clone(ev.ruleActions||[]),ruleResults,blockedByRules:true,applied:[],events:[]});this.persist();continue}
@@ -118,6 +124,7 @@ export class AdventureRuntime extends Core.AdventureRuntime {
       if((policy==='ONCE'||policy==='UNTIL_SUCCESS')&&!this.state.triggeredEventIds.includes(ev.id))this.state.triggeredEventIds.push(ev.id);
       results.push({eventId:ev.id,repeatPolicy:policy,ruleActions:clone(ev.ruleActions||[]),ruleResults,blockedByRules:false,...out});
       for(const chained of out.events)await this.processEvent(chained,{...context,parentEventId:ev.id});
+      }finally{if(once)inFlight.delete(ev.id)}
     }
     this.persist();return results;
   }
