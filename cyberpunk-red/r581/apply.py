@@ -36,7 +36,7 @@ def apply(root):
     # Campaign audit: copy only known, compatible packaged modules.
     for name in ('character_rules.js', 'cpred_role_abilities.js', 'cpred_netrun.js'):
         source = here.parent / 'adventure-engine' / 'adapter' / name
-        targets = list(app.rglob(name))
+        targets = list(app.parent.rglob(name))
         if len(targets) != 1:
             raise RuntimeError(f'Expected exactly one packaged {name}, found {len(targets)}')
         target = targets[0]
@@ -50,7 +50,7 @@ def apply(root):
             if not (target.parent / dependency).is_file():
                 raise RuntimeError(f'Unresolved packaged dependency {dependency} in {name}')
         target.write_text(updated, encoding='utf-8')
-        print(f'Campaign audited adapter copied: {target.relative_to(app)}')
+        print(f'Campaign audited adapter copied: {target.relative_to(app.parent)}')
 
     # 3. Update index.html build version
     idx = app / 'index.html'

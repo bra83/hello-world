@@ -25,7 +25,6 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          node --test cyberpunk-red/r584/tests/atlas_token_zoom.test.mjs
           python -m py_compile cyberpunk-red/r581/apply.py cyberpunk-red/r584/apply.py
       - name: Recover pinned R580 source and verify overlays without Gradle
         if: always()
@@ -36,6 +35,7 @@ jobs:
           python -c "import zipfile; zipfile.ZipFile('base.zip').extractall('build-source')"
           python cyberpunk-red/r581/apply.py build-source/android
           python cyberpunk-red/r584/apply.py build-source/android
+          node --test cyberpunk-red/r584/tests/atlas_token_zoom.test.mjs
           python cyberpunk-red/r579/tests/flow.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched build-source/android/app/src/main/assets/barbara/cyberpunk-red-4.0.0.zip
           python cyberpunk-red/r580/tests/choices.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched build-source/android/app/src/main/assets/barbara/cyberpunk-red-4.0.0.zip
           node cyberpunk-red/r579/tests/opening_ui.mjs "$PWD/build-source/android"
