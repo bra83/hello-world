@@ -1,0 +1,41 @@
+name: Cyberpunk campaign regression (source only)
+on:
+  push:
+    branches: [audit/cpred-r584-campaign-20261208]
+    paths: ['cyberpunk-red/**', 'audit/**', '.github/workflows/cpred-campaign-source-regression.yml']
+permissions:
+  contents: read
+concurrency:
+  group: cpred-campaign-source-regression
+  cancel-in-progress: true
+jobs:
+  source-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Full adventure engine and rules regression
+        run: |
+          set -euo pipefail
+          node --test cyberpunk-red/adventure-engine/tests/*.test.mjs | tee rules.log
+      - name: Validate atlas and source syntax
+        if: always()
+        run: |
+          set -euo pipefail
+          node --test cyberpunk-red/r584/tests/atlas_token_zoom.test.mjs
+          python -m py_compile cyberpunk-red/r581/apply.py cyberpunk-red/r584/apply.py
+      - name: Recover pinned R580 source and verify overlays without Gradle
+        if: always()
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 -o base.zip https://github.com/bra83/hello-world/releases/download/cyberpunk-red-r580-media-dice-voice-20261026/CYBERPUNK_RED_4.1.80_ANDROID_SOURCE.zip
+          echo '3704ddc488266ef7ce39de0d564db1ef93598076b6dcd60f71230c0865a43778  base.zip' | sha256sum --check
+          python -c "import zipfile; zipfile.ZipFile('base.zip').extractall('build-source')"
+          python cyberpunk-red/r581/apply.py build-source/android
+          python cyberpunk-red/r584/apply.py build-source/android
+          python cyberpunk-red/r579/tests/flow.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched build-source/android/app/src/main/assets/barbara/cyberpunk-red-4.0.0.zip
+          python cyberpunk-red/r580/tests/choices.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched build-source/android/app/src/main/assets/barbara/cyberpunk-red-4.0.0.zip
+          node cyberpunk-red/r579/tests/opening_ui.mjs "$PWD/build-source/android"

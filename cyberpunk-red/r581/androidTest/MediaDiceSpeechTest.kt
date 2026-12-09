@@ -327,11 +327,14 @@ class MediaDiceSpeechTest {
 
    val damage = JSONObject().put("type", "DAMAGE").put("id", "combat-r583-1")
      .put("formula", "3d6")
+   val versionBeforeDamage = saved().optLong("stateVersion", 0L)
    val first = act(damage)
    assertTrue("Damage host must resolve", first.optBoolean("ok"))
+   assertEquals(versionBeforeDamage + 1L, saved().getLong("stateVersion"))
    val hpAfter = saved().getJSONObject("derived").getInt("hp")
    val second = act(damage)
    assertTrue(second.optBoolean("replayed"))
+   assertEquals(versionBeforeDamage + 1L, saved().getLong("stateVersion"))
    assertEquals("Damage replay must not remove HP twice", hpAfter,
      saved().getJSONObject("derived").getInt("hp"))
 
@@ -395,6 +398,12 @@ class MediaDiceSpeechTest {
    val doubleCost = act(JSONObject().put("type", "IMPROVE_SKILL").put("id", "ip-2").put("skillId", "autofire"))
    assertTrue(doubleCost.optBoolean("ok"))
    assertEquals(200, doubleCost.getInt("ipSpent"))
+   assertEquals(200, saved().getInt("improvementPoints"))
+   val stateBeforeStale = saved()
+   val stale = JSONObject(stateBeforeStale.toString()).put("_expectedStateVersion", stateBeforeStale.getLong("stateVersion") - 1L)
+     .put("improvementPoints", 999999)
+   val rejected = host.saveCharacter(id, stale.toString())
+   assertEquals("CAS_STATE_VERSION_CONFLICT", rejected.optString("reason"))
    assertEquals(200, saved().getInt("improvementPoints"))
    val payout = host.walletCreditMissionReward(
      JSONObject().put("accountId", "acct:r583").put("campaignId", "cpred-r583-test")

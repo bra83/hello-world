@@ -3230,6 +3230,13 @@ class BarbaraRuntime(private val context: Context) {
                 .put("diagnostic", "Personagem '$charId' não encontrado no armazenamento durável SQLite")
         }
         val c = JSONObject(rawChar)
+        // Same lock as saveCharacter; every committed adventure mutation advances the CAS version.
+        fun persistAdventureMutation() {
+            c.put("stateVersion", c.optLong("stateVersion", 0L) + 1L)
+            runBlocking(Dispatchers.IO) {
+                characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis()))
+            }
+        }
         val stats = c.optJSONObject("stats") ?: return JSONObject()
             .put("ok", false).put("resolved", false).put("blocked", true)
             .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
@@ -3301,7 +3308,7 @@ class BarbaraRuntime(private val context: Context) {
                 val combatState = c.optJSONObject("combatState") ?: JSONObject().also { c.put("combatState", it) }
                 val flow = combatState.optJSONObject("flow") ?: JSONObject().also { combatState.put("flow", it) }
                 flow.put("active", true).put("round", 1).put("turn", 1).put("playerInitiative", initiative)
-                runBlocking(Dispatchers.IO) { characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis())) }
+                persistAdventureMutation()
 
                 return JSONObject()
                     .put("ok", true).put("resolved", true).put("blocked", false)
@@ -3387,6 +3394,13 @@ class BarbaraRuntime(private val context: Context) {
 
                 val newWoundState = CpredAdventureDamageMath.woundState(newHp, maxHp)
                 derived.put("woundState", newWoundState)
+                c.optJSONObject("combatState")?.optJSONObject("player")?.let { player ->
+                    player.put("hp", newHp).put("woundState", newWoundState)
+                    player.put(if (location == "head") "headSp" else "sp", newSp)
+                    if (totalHpLoss > 0) player.put("stabilized", false)
+                    derived.optJSONArray("criticalInjuries")?.let { player.put("criticalInjuries", JSONArray(it.toString())) }
+                }
+                if (totalHpLoss > 0) derived.put("stabilized", false)
 
                 val receipt = JSONObject()
                     .put("ok", true).put("resolved", true).put("blocked", false)
@@ -3401,9 +3415,7 @@ class BarbaraRuntime(private val context: Context) {
                     .put("hpBefore", currentHp).put("hpAfter", newHp).put("maxHp", maxHp).put("woundState", newWoundState)
                     .put("passed", true).put("outcome", "RESOLVED").put("persisted", true)
                 combatLedger.put(txKey, receipt)
-                runBlocking(Dispatchers.IO) {
-                    characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis()))
-                }
+                persistAdventureMutation()
                 return receipt
             }
 
@@ -3584,9 +3596,7 @@ class BarbaraRuntime(private val context: Context) {
                     .put("dv", dv).put("passed", passed).put("persisted", true)
                     .put("outcome", if (passed) "SUCCESS" else "FAILURE")
                 ledger.put(key, receipt)
-                runBlocking(Dispatchers.IO) {
-                    characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis()))
-                }
+                persistAdventureMutation()
                 return receipt
             }
 
@@ -3641,9 +3651,7 @@ class BarbaraRuntime(private val context: Context) {
 
                 receipts.put(idempotencyKey, res)
                 // Clock and its replay receipt share the same Room transaction.
-                runBlocking(Dispatchers.IO) {
-                    characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis()))
-                }
+                persistAdventureMutation()
                 return res
             }
 
@@ -3679,8 +3687,7 @@ class BarbaraRuntime(private val context: Context) {
                     .put("ipSpent", cost).put("ipAfter", ip - cost).put("passed", true).put("persisted", true)
                     .put("outcome", "SKILL_IMPROVED")
                 ledger.put(key, receipt)
-                c.put("stateVersion", c.optLong("stateVersion", 0L) + 1L)
-                runBlocking(Dispatchers.IO) { characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis())) }
+                persistAdventureMutation()
                 return receipt
             }
 
@@ -3713,9 +3720,7 @@ class BarbaraRuntime(private val context: Context) {
                     .put("elapsedMinutes", after.optLong("elapsedMinutes"))
                     .put("passed", true).put("outcome", "REST_COMPLETED").put("persisted", true)
                 receipts.put(key, receipt)
-                runBlocking(Dispatchers.IO) {
-                    characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis()))
-                }
+                persistAdventureMutation()
                 return receipt
             }
 
@@ -3805,9 +3810,7 @@ class BarbaraRuntime(private val context: Context) {
                     .put("outcome", if (type == "PURCHASE") "PURCHASED" else "SOLD")
                 // Receipt, inventory and balance live in ONE atomic Room row.
                 ledger.put(key, receipt)
-                runBlocking(Dispatchers.IO) {
-                    characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis()))
-                }
+                persistAdventureMutation()
                 return receipt
             }
 
@@ -3908,9 +3911,7 @@ class BarbaraRuntime(private val context: Context) {
                     .put("surgeryDV", dv).put("surgeryTotal", total).put("slot", slot)
                     .put("passed", true).put("outcome", "INSTALLED").put("persisted", true)
                 ledger.put(txKey, receipt)
-                runBlocking(Dispatchers.IO) {
-                    characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis()))
-                }
+                persistAdventureMutation()
                 return receipt
             }
 
