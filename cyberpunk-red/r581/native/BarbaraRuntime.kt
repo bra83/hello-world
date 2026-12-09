@@ -1196,16 +1196,22 @@ class BarbaraRuntime(private val context: Context) {
     private fun applyRestHealing(character: JSONObject, fullRestDays: Int): JSONObject {
         val out = JSONObject().put("days", fullRestDays).put("healed", 0)
         if (fullRestDays <= 0) return out
-        val combat = character.optJSONObject("combatState") ?: return out
-        val player = combat.optJSONObject("player") ?: return out
-        if (!player.optBoolean("stabilized", false)) return out.put("reason", "not-stabilized")
-        val maxHp = player.optInt("maxHp", character.optJSONObject("derived")?.optInt("maxHp", 0) ?: 0)
-        var hp = player.optInt("hp", maxHp)
+        val player = character.optJSONObject("combatState")?.optJSONObject("player")
+        val derived = character.optJSONObject("derived") ?: JSONObject().also { character.put("derived", it) }
+        val maxHp = derived.optInt("maxHp", player?.optInt("maxHp", character.optInt("maxHp", 0)) ?: character.optInt("maxHp", 0))
+        val hp = derived.optInt("hp", player?.optInt("hp", character.optInt("hp", maxHp)) ?: character.optInt("hp", maxHp))
         val body = character.optJSONObject("stats")?.optInt("BODY", 0) ?: 0
-        repeat(fullRestDays) { hp = (hp + body).coerceAtMost(maxHp) }
-        val healed = hp - player.optInt("hp", hp)
-        player.put("hp", hp)
-        return out.put("healed", healed).put("hpAfter", hp).put("bodyPerDay", body)
+        if (maxHp <= 0 || hp > maxHp || body <= 0) return out.put("reason", "invalid-healing-state")
+        if (hp >= maxHp) return out.put("hpAfter", hp).put("reason", "full-hp")
+        val stabilized = player?.optBoolean("stabilized", derived.optBoolean("stabilized", false)) ?: derived.optBoolean("stabilized", false)
+        if (!stabilized) return out.put("reason", "not-stabilized").put("hpAfter", hp)
+        val nextHp = (hp.toLong() + fullRestDays.toLong() * body).coerceAtMost(maxHp.toLong()).toInt()
+        val healed = nextHp - hp
+        val wound = CpredAdventureDamageMath.woundState(nextHp, maxHp)
+        player?.put("hp", nextHp)?.put("woundState", wound)
+        derived.put("hp", nextHp).put("woundState", wound).put("stabilized", true)
+        character.put("hp", nextHp)
+        return out.put("healed", healed).put("hpAfter", nextHp).put("bodyPerDay", body)
     }
 
     private fun validateStreetDrugAdmin(previous: JSONObject, next: JSONObject, evidence: JSONObject) {
@@ -3170,7 +3176,7 @@ class BarbaraRuntime(private val context: Context) {
     fun verifyWorldTimeAdvance(payload: JSONObject): JSONObject = synchronized(canonicalTurnLock) {
         val days = payload.optInt("days", 0)
         val charId = payload.optString("characterId").ifBlank { activeCharacterId().orEmpty() }
-        if (days <= 0) {
+        if (days !in 1..3650) {
             return JSONObject().put("ok", false).put("resolved", false).put("reason", "INVALID_DOWNTIME_DAYS")
         }
         val raw = if (charId.isNotBlank()) storedCharacter(charId) else null
@@ -3179,13 +3185,11 @@ class BarbaraRuntime(private val context: Context) {
         }
         val c = JSONObject(raw)
         val clock = normalizedWorldClock(c)
-        val beforeDay = clock.optInt("day", 1)
-        val nextDay = beforeDay + days
-        val newMinutes = clock.optLong("elapsedMinutes", 0L) + (days.toLong() * 1440L)
-        clock.put("day", nextDay)
-        clock.put("elapsedMinutes", newMinutes)
-        clock.put("elapsedSeconds", newMinutes * 60L)
-        applyRestHealing(c, days)
+        val nextClock = clockAtElapsedSeconds(clock, clock.optLong("elapsedSeconds") + days.toLong() * 86400L)
+        campaignStateOf(c).put("worldClock", nextClock)
+        val nextDay = nextClock.optLong("day")
+        val newMinutes = nextClock.optLong("elapsedMinutes")
+        if (payload.optBoolean("fullRest", false)) applyRestHealing(c, days)
         expireStreetDrugsForClock(c, newMinutes)
         saveCharacter(charId, c.toString())
 
@@ -3498,10 +3502,31 @@ class BarbaraRuntime(private val context: Context) {
                 if (operation == "JACK_IN" && state.optBoolean("jackedIn", false))
                     return denyNet("ALREADY_JACKED_IN")
                 val floor = action.optInt("floor", 0)
-                if (operation in basicChecks && floor < 1) return denyNet("NET_FLOOR_REQUIRED")
+                val maxFloors = listOf(3, 3, 5, 6, 8, 9)[archId.last().digitToInt() - 1]
+                if (operation in basicChecks && floor !in 1..maxFloors) return denyNet("NET_FLOOR_OUT_OF_RANGE")
+                if (operation in setOf("EYE_DEE", "CONTROL_NODE", "VIRUS") && action.optString("targetId").isBlank())
+                    return denyNet("NET_TARGET_ID_REQUIRED")
                 if (operation in basicChecks && (!action.has("dv") && !action.has("difficulty")))
                     return denyNet("NET_OFFICIAL_DV_REQUIRED")
                 val dv = action.optInt("dv", action.optInt("difficulty", 0))
+                if (operation in basicChecks && dv < 0) return denyNet("INVALID_NET_DV")
+                // Save architecture-specific progress before connecting to another site.
+                val progressKeys = listOf("discoveredFloors", "unlockedPasswords", "identifiedFiles", "controlledNodes",
+                    "installedViruses", "activeBlackIce", "clearedFloors")
+                val previousArch = state.optString("activeArchitecture")
+                if (operation == "JACK_IN" && previousArch != archId) {
+                    val archive = state.optJSONObject("progressByArchitecture") ?: JSONObject().also { state.put("progressByArchitecture", it) }
+                    if (previousArch.isNotBlank()) {
+                        val snapshot = JSONObject()
+                        for (field in progressKeys) state.optJSONArray(field)?.let { snapshot.put(field, JSONArray(it.toString())) }
+                        archive.put(previousArch, snapshot)
+                    }
+                    val restored = archive.optJSONObject(archId)
+                    for (field in progressKeys) {
+                        val arr = restored?.optJSONArray(field)
+                        if (arr == null) state.remove(field) else state.put(field, JSONArray(arr.toString()))
+                    }
+                }
                 val d10 = evaluateDiceExpression("1d10")
                 val total = interfaceRank + d10.total
                 val passed = operation in special || total > dv
@@ -3624,17 +3649,38 @@ class BarbaraRuntime(private val context: Context) {
             }
 
             "REST" -> {
+                val denyRest = { reason: String -> JSONObject().put("ok", false).put("resolved", false)
+                    .put("blocked", true).put("reason", reason) }
                 val days = action.optInt("days", 1)
-                val healResult = applyRestHealing(c, days)
-                runBlocking(Dispatchers.IO) {
-                    characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis()))
+                val key = action.optString("idempotencyKey", action.optString("id")).trim()
+                if (key.isBlank()) return denyRest("REST_TRANSACTION_REQUIRED")
+                if (days !in 1..3650) return denyRest("INVALID_REST_DAYS")
+                val campaign = campaignStateOf(c)
+                val receipts = campaign.optJSONObject("restReceiptsV3") ?: JSONObject().also { campaign.put("restReceiptsV3", it) }
+                val prior = receipts.optJSONObject(key)
+                if (prior != null) {
+                    if (prior.optInt("days") != days) return denyRest("REST_TRANSACTION_CONFLICT")
+                    return JSONObject(prior.toString()).put("replayed", true)
                 }
-                return JSONObject()
+                val healResult = applyRestHealing(c, days)
+                if (healResult.optString("reason") == "invalid-healing-state") return denyRest("INVALID_HEALING_STATE")
+                val clock = normalizedWorldClock(c)
+                val after = clockAtElapsedSeconds(clock, clock.optLong("elapsedSeconds") + days.toLong() * 86400L)
+                campaign.put("worldClock", after)
+                expireStreetDrugsForClock(c, after.optLong("elapsedMinutes"))
+                val receipt = JSONObject()
                     .put("ok", true).put("resolved", true).put("blocked", false)
                     .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
                     .put("days", days).put("healedHp", healResult.optInt("healed", 0))
-                    .put("hpAfter", derived.optInt("hp", currentHp))
+                    .put("hpAfter", healResult.optInt("hpAfter", currentHp))
+                    .put("healingReason", healResult.optString("reason", "healed"))
+                    .put("elapsedMinutes", after.optLong("elapsedMinutes"))
                     .put("passed", true).put("outcome", "REST_COMPLETED").put("persisted", true)
+                receipts.put(key, receipt)
+                runBlocking(Dispatchers.IO) {
+                    characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis()))
+                }
+                return receipt
             }
 
             "PURCHASE", "SALE" -> {
@@ -3666,7 +3712,8 @@ class BarbaraRuntime(private val context: Context) {
                         replay.optInt("quantity") != quantity) return denyTrade("TRADE_IDEMPOTENCY_CONFLICT")
                     return JSONObject(replay.toString()).put("replayed", true)
                 }
-                val balance = c.optInt("eurobucks", c.optInt("cash", -1))
+                val economy = c.optJSONObject("economy")
+                val balance = economy?.optInt("eurobucks", c.optInt("eurobucks", c.optInt("cash", -1))) ?: c.optInt("eurobucks", c.optInt("cash", -1))
                 if (balance < 0) return denyTrade("CHARACTER_BALANCE_REQUIRED")
                 val inv = c.optJSONArray("inventory") ?: JSONArray().also { c.put("inventory", it) }
                 val unitValue = if (type == "PURCHASE") catalogUnitPrice else catalogUnitPrice / 2
@@ -3686,10 +3733,15 @@ class BarbaraRuntime(private val context: Context) {
                 }
                 val newBalance: Int
                 if (type == "PURCHASE") {
+                    val nightMarket = campaign.optJSONObject("market")?.optBoolean("nightMarketActive", false) ?: false
+                    val reach = if (c.optString("role").equals("fixer", true)) fixerReachRank(c.optInt("roleAbilityRank", 0), nightMarket) else 4
+                    if (priceCategoryRank(catalogUnitPrice) > reach) return denyTrade("MARKET_ACCESS_INSUFFICIENT")
                     if (balance < total) return denyTrade("INSUFFICIENT_FUNDS")
                     if (owned >= 0) {
                         val row = inv.getJSONObject(owned)
-                        row.put("quantity", row.optInt("quantity", 1) + quantity)
+                        val oldQuantity = row.optInt("quantity", 1)
+                        if (oldQuantity < 0 || oldQuantity > Int.MAX_VALUE - quantity) return denyTrade("INVENTORY_QUANTITY_OVERFLOW")
+                        row.put("quantity", oldQuantity + quantity)
                     } else {
                         inv.put(JSONObject().put("itemId", itemId).put("quantity", quantity)
                             .put("equipped", false))
@@ -3708,6 +3760,7 @@ class BarbaraRuntime(private val context: Context) {
                     newBalance = balance + total
                 }
                 c.put("eurobucks", newBalance).put("cash", newBalance)
+                (economy ?: JSONObject().also { c.put("economy", it) }).put("eurobucks", newBalance)
                 val receipt = JSONObject().put("ok", true).put("resolved", true).put("blocked", false)
                     .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
                     .put("idempotencyKey", key).put("itemId", itemId).put("quantity", quantity)
@@ -3741,7 +3794,9 @@ class BarbaraRuntime(private val context: Context) {
                     ?: JSONObject().also { campaign.put("cyberwareInstallReceiptsV3", it) }
                 val replay = ledger.optJSONObject(txKey)
                 if (replay != null) {
-                    if (replay.optString("cyberwareId") != cyberwareId) return denyInstall("INSTALL_IDEMPOTENCY_CONFLICT")
+                    if (replay.optString("cyberwareId") != cyberwareId ||
+                        (replay.has("clinicianId") && replay.optString("clinicianId") != action.optString("clinicianId").trim()))
+                        return denyInstall("INSTALL_IDEMPOTENCY_CONFLICT")
                     return JSONObject(replay.toString()).put("replayed", true)
                 }
                 val inv = c.optJSONArray("inventory") ?: return denyInstall("CYBERWARE_NOT_OWNED")
@@ -3767,6 +3822,7 @@ class BarbaraRuntime(private val context: Context) {
                 }
                 if (occupied >= capacity) return denyInstall("CYBERWARE_SLOT_FULL")
                 val clinicianId = action.optString("clinicianId").trim()
+                if (clinicianId == charId) return denyInstall("SELF_SURGERY_NOT_SUPPORTED")
                 val clinicianRaw = if (clinicianId.isNotEmpty()) storedCharacter(clinicianId) else null
                 if (clinicianRaw == null) return denyInstall("QUALIFIED_CLINICIAN_REQUIRED")
                 val clinician = JSONObject(clinicianRaw)
@@ -3811,7 +3867,7 @@ class BarbaraRuntime(private val context: Context) {
                     .put("hl", hl).put("surgeryTier", tier))
                 val receipt = JSONObject().put("ok", true).put("resolved", true).put("blocked", false)
                     .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
-                    .put("cyberwareId", cyberwareId).put("idempotencyKey", txKey)
+                    .put("cyberwareId", cyberwareId).put("idempotencyKey", txKey).put("clinicianId", clinicianId)
                     .put("humanityLoss", hl).put("humanityAfter", derived.optInt("humanity"))
                     .put("surgeryDV", dv).put("surgeryTotal", total).put("slot", slot)
                     .put("passed", true).put("outcome", "INSTALLED").put("persisted", true)
