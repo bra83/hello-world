@@ -3250,6 +3250,12 @@ class BarbaraRuntime(private val context: Context) {
         val currentHp = derived.optInt("hp", c.optInt("hp", maxHp))
         val woundPenalty = CpredAdventureDamageMath.woundPenalty(currentHp, maxHp)
 
+        fun effectiveStat(name: String): Int {
+            if (name == "EMP" && derived.has("humanity"))
+                return CpredAdventureHumanity.profile(derived.optInt("humanity")).emp
+            return stats.optInt(name, -1)
+        }
+
         fun skillRank(name: String): Int {
             val spec = CpredAdventureSkills.find(name) ?: return 0
             if (spec.key == "medical_tech") {
@@ -3423,7 +3429,7 @@ class BarbaraRuntime(private val context: Context) {
                 val attackerSkill = action.optString("skill", "Brawling")
                 val statName = CpredAdventureSkills.find(attackerSkill)?.stat ?: return JSONObject()
                     .put("ok", false).put("resolved", false).put("blocked", true).put("reason", "UNKNOWN_CANONICAL_SKILL")
-                val statVal = stats.optInt(statName, -1)
+                val statVal = effectiveStat(statName)
                 if (statVal < 0) {
                     return JSONObject().put("ok", false).put("resolved", false).put("blocked", true)
                         .put("authority", "barbara-host-bridge").put("reason", "MISSING_STAT")
@@ -3601,17 +3607,16 @@ class BarbaraRuntime(private val context: Context) {
             }
 
             "HUMANITY_CHECK" -> {
-                val currentHumanity = derived.optInt("humanity", c.optInt("humanity", 50))
-                val emp = stats.optInt("EMP", -1)
-                if (emp < 0) {
-                    return JSONObject().put("ok", false).put("resolved", false).put("blocked", true)
-                        .put("authority", "barbara-host-bridge").put("reason", "MISSING_EMP_STAT")
-                }
+                if (!derived.has("humanity") && !c.has("humanity")) return JSONObject()
+                    .put("ok", false).put("resolved", false).put("blocked", true).put("reason", "HUMANITY_STATE_REQUIRED")
+                val currentHumanity = derived.optInt("humanity", c.optInt("humanity"))
+                val profile = CpredAdventureHumanity.profile(currentHumanity)
                 return JSONObject()
                     .put("ok", true).put("resolved", true).put("blocked", false)
                     .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
-                    .put("humanity", currentHumanity).put("emp", emp)
-                    .put("passed", emp > 0).put("outcome", if (emp > 0) "SUCCESS" else "CYBERPSYCHOSIS")
+                    .put("humanity", currentHumanity).put("emp", profile.emp)
+                    .put("cyberpsychosis", profile.level).put("gmControl", profile.gmControl)
+                    .put("passed", profile.emp > 0).put("outcome", if (profile.emp > 0) "SUCCESS" else "CYBERPSYCHOSIS")
             }
 
             "WORLD_TIME_ADVANCE" -> {
@@ -3861,14 +3866,15 @@ class BarbaraRuntime(private val context: Context) {
                 }
                 if (occupied >= capacity) return denyInstall("CYBERWARE_SLOT_FULL")
                 val clinicianId = action.optString("clinicianId").trim()
-                if (clinicianId == charId) return denyInstall("SELF_SURGERY_NOT_SUPPORTED")
+                // Self-installation is only allowed at Mall tier; checked after reading the catalog.
                 val clinicianRaw = if (clinicianId.isNotEmpty()) storedCharacter(clinicianId) else null
                 if (clinicianRaw == null) return denyInstall("QUALIFIED_CLINICIAN_REQUIRED")
                 val clinician = JSONObject(clinicianRaw)
                 val clinicianRole = clinician.optString("role").lowercase()
                 if (clinicianRole != "medtech") return denyInstall("MEDTECH_SURGERY_REQUIRED")
-                val surgeryRank = clinician.optJSONObject("roleAbilities")?.optInt("surgery",
-                    clinician.optInt("surgeryRank", 0)) ?: clinician.optInt("surgeryRank", 0)
+                val medicine = clinician.optJSONObject("roleAbilityState")?.optJSONObject("medicine")
+                val surgeryRank = if (medicine != null) (medicine.optInt("surgery", 0) * 2).coerceIn(0, 10) else
+                    clinician.optJSONObject("roleAbilities")?.optInt("surgery", clinician.optInt("surgeryRank", 0)) ?: clinician.optInt("surgeryRank", 0)
                 val tech = clinician.optJSONObject("stats")?.optInt("TECH", 0) ?: 0
                 if (surgeryRank < 1 || tech < 1) return denyInstall("INSUFFICIENT_SURGICAL_SKILL")
                 val tier = item.optString("typicalInstall", item.optString("surgeryTier")).lowercase()
@@ -3878,32 +3884,42 @@ class BarbaraRuntime(private val context: Context) {
                     "hospital" -> 17
                     else -> return denyInstall("UNKNOWN_CANONICAL_SURGERY_TIER")
                 }
+                if (clinicianId == charId && tier != "mall") return denyInstall("SELF_INSTALL_ONLY_MALL")
                 val surgeryRoll = evaluateDiceExpression("1d10")
                 val total = tech + surgeryRank + surgeryRoll.total
                 if (total <= dv) return denyInstall("CYBERWARE_SURGERY_FAILED")
-                val humanityFormula = item.optString("humanityLossDice", "").trim()
-                val hl = if (humanityFormula.isNotEmpty()) {
-                    if (!Regex("""^\d{1,2}d6([+-]\d+)?$""").matches(humanityFormula.lowercase()))
-                        return denyInstall("INVALID_CANONICAL_HUMANITY_DICE")
-                    evaluateDiceExpression(humanityFormula).total
-                } else item.optInt("humanityLoss", -1)
-                if (hl < 0 || hl > 100) return denyInstall("CANONICAL_HUMANITY_LOSS_REQUIRED")
-                val currentHumanity = derived.optInt("humanity", -1)
+                val humanityFormula = item.optString("humanityLossDice", "").lowercase().replace(Regex("\\s+"), "")
+                val hl = when {
+                    humanityFormula == "0" -> 0
+                    humanityFormula.matches(Regex("""^[1-9]\d?d6([+-]\d+)?$""")) -> evaluateDiceExpression(humanityFormula).total
+                    humanityFormula.matches(Regex("""^[1-9]\d?d6/2(roundup|rounddown)?$""")) -> {
+                        val rolled = evaluateDiceExpression(humanityFormula.substringBefore("/")).total
+                        if (humanityFormula.endsWith("rounddown")) rolled / 2 else (rolled + 1) / 2
+                    }
+                    humanityFormula.isEmpty() -> item.optInt("humanityLoss", item.optInt("humanityLossPreset", -1))
+                    else -> return denyInstall("INVALID_CANONICAL_HUMANITY_DICE")
+                }
+                if (hl !in 0..100) return denyInstall("CANONICAL_HUMANITY_LOSS_REQUIRED")
+                val currentHumanity = derived.optInt("humanity")
                 val maximumHumanity = derived.optInt("maxHumanity", -1)
-                if (currentHumanity < 0 || maximumHumanity < 0) return denyInstall("HUMANITY_STATE_REQUIRED")
-                val newHumanity = (currentHumanity - hl).coerceAtLeast(0)
-                val maxReduction = if (item.optBoolean("borgware", false)) 4 else 2
+                if (!derived.has("humanity") || maximumHumanity < 0) return denyInstall("HUMANITY_STATE_REQUIRED")
+                val nominal = item.optInt("humanityLossTypical", item.optInt("humanityLossPreset", item.optInt("humanityLoss", hl)))
+                val borg = item.optBoolean("borgware", false) || item.optString("classification", item.optString("type")).equals("borgware", true)
+                val maxReduction = CpredAdventureHumanity.penalty(nominal, borg, item.optBoolean("medicalGrade", false), item.optBoolean("maxHumanityPenaltyEligible", true))
                 val newMaximum = (maximumHumanity - maxReduction).coerceAtLeast(0)
-                derived.put("maxHumanity", newMaximum)
-                derived.put("humanity", minOf(newHumanity, newMaximum))
-                c.optJSONObject("stats")?.put("EMP", (derived.optInt("humanity") / 10).coerceAtLeast(0))
+                val newHumanity = currentHumanity - hl
+                val profile = CpredAdventureHumanity.profile(newHumanity)
+                derived.put("baseEmp", derived.optInt("baseEmp", stats.optInt("EMP")))
+                derived.put("maxHumanity", newMaximum).put("humanity", newHumanity)
+                    .put("currentEmp", profile.emp).put("cyberpsychosis", profile.level).put("gmControl", profile.gmControl)
+                c.put("humanity", newHumanity)
                 val oldQuantity = ownedRow.optInt("quantity", 1)
                 // Consume owned inventory atomically with installation and Humanity change.
                 if (oldQuantity == 1) {
                     for (i in 0 until inv.length()) if (inv.optJSONObject(i) === ownedRow) { inv.remove(i); break }
                 } else ownedRow.put("quantity", oldQuantity - 1)
-                installed.put(JSONObject().put("id", cyberwareId).put("slot", slot).put("installed", true)
-                    .put("hl", hl).put("surgeryTier", tier))
+                installed.put(JSONObject(item.toString()).put("id", cyberwareId).put("slot", slot).put("installed", true)
+                    .put("hl", hl).put("humanityLossApplied", hl).put("humanityLossPreset", nominal).put("surgeryTier", tier))
                 val receipt = JSONObject().put("ok", true).put("resolved", true).put("blocked", false)
                     .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
                     .put("cyberwareId", cyberwareId).put("idempotencyKey", txKey).put("clinicianId", clinicianId)
@@ -3981,7 +3997,7 @@ class BarbaraRuntime(private val context: Context) {
                     val spec = CpredAdventureSkills.find(cand) ?: continue
                     if (spec.key == "medical_tech" && !c.optString("role").equals("medtech", true)) continue
                     val sName = spec.stat
-                    val sVal = stats.optInt(sName, -1)
+                    val sVal = effectiveStat(sName)
                     if (sVal >= 0) {
                         val skVal = skillRank(cand)
                         val curTotal = sVal + skVal + d10.total + woundPenalty
@@ -4447,4 +4463,16 @@ object CpredAdventureSkills {
     )
     private val byAlias = skills.flatMap { skill -> (skill.aliases + skill.key).map { normalize(it) to skill } }.toMap()
     fun find(name: String): Skill? = byAlias[normalize(name)]
+}
+
+// Same thresholds as cpred_humanity.js; EMP base remains an immutable creation stat.
+object CpredAdventureHumanity {
+    data class Profile(val emp: Int, val level: String, val gmControl: Boolean)
+    fun profile(humanity: Int): Profile {
+        val emp = (humanity / 10).coerceAtLeast(0)
+        val level = when { humanity < 0 -> "extreme_cyberpsychosis"; emp == 0 -> "cyberpsychosis"; emp == 1 -> "dissociative_borderline_cyberpsychosis"; emp == 2 -> "borderline_dissociative"; else -> "none" }
+        return Profile(emp, level, humanity < 0)
+    }
+    fun penalty(nominal: Int, borgware: Boolean, medicalGrade: Boolean, eligible: Boolean): Int =
+        if (medicalGrade || !eligible || nominal <= 0) 0 else if (borgware) 4 else 2
 }

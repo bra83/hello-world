@@ -3,7 +3,7 @@ export const HUMANITY_SOURCE='Cyberpunk RED Core Rulebook Digital v1.25 pp.108-1
 function n(v,d=0){const x=Number(v);return Number.isFinite(x)?x:d}
 function copy(v){return JSON.parse(JSON.stringify(v??{}))}
 export function humanityPenaltyForCyberware(item={}){
-  if(item.medicalGrade===true)return 0;
+  if(item.medicalGrade===true||item.installed===false)return 0;
   const nominal=n(item.humanityLossTypical ?? item.humanityLossPreset ?? item.humanityLoss,0);
   if(item.maxHumanityPenaltyEligible===false||nominal<=0)return 0;
   return item.borgware===true||String(item.classification||item.type||'').toLowerCase()==='borgware'?4:2;

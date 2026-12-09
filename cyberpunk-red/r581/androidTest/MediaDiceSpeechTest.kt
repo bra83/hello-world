@@ -257,6 +257,14 @@ class MediaDiceSpeechTest {
   assertEquals("shoulder", CpredAdventureSkills.find("Shoulder Arms")?.key)
   assertEquals("TECH", CpredAdventureSkills.find("Medical Tech")?.stat)
   assertEquals(null, CpredAdventureSkills.find("fabricated ability"))
+  assertEquals(CpredAdventureHumanity.Profile(0, "extreme_cyberpsychosis", true), CpredAdventureHumanity.profile(-1))
+  assertEquals(CpredAdventureHumanity.Profile(0, "cyberpsychosis", false), CpredAdventureHumanity.profile(0))
+  assertEquals(1, CpredAdventureHumanity.profile(19).emp)
+  assertEquals(2, CpredAdventureHumanity.profile(20).emp)
+  assertEquals(0, CpredAdventureHumanity.penalty(0, false, false, true))
+  assertEquals(0, CpredAdventureHumanity.penalty(7, true, true, true))
+  assertEquals(2, CpredAdventureHumanity.penalty(7, false, false, true))
+  assertEquals(4, CpredAdventureHumanity.penalty(7, true, false, true))
   val id = "cpred_r583_guards"
   val db = androidx.room.Room.databaseBuilder(ctx, CyberpunkCharacterDatabase::class.java,
     "cyberpunk-red-adapter.sqlite3").allowMainThreadQueries().build()
@@ -405,6 +413,13 @@ class MediaDiceSpeechTest {
    val rejected = host.saveCharacter(id, stale.toString())
    assertEquals("CAS_STATE_VERSION_CONFLICT", rejected.optString("reason"))
    assertEquals(200, saved().getInt("improvementPoints"))
+   val negativeHumanity = saved()
+   negativeHumanity.getJSONObject("derived").put("humanity", -1)
+   runBlocking { dao.upsert(CyberpunkCharacterEntity(id, negativeHumanity.toString(), System.currentTimeMillis())) }
+   val humanityCheck = act(JSONObject().put("type", "HUMANITY_CHECK"))
+   assertEquals(0, humanityCheck.getInt("emp"))
+   assertTrue(humanityCheck.getBoolean("gmControl"))
+   assertEquals(5, saved().getJSONObject("stats").getInt("EMP"))
    val payout = host.walletCreditMissionReward(
      JSONObject().put("accountId", "acct:r583").put("campaignId", "cpred-r583-test")
        .put("characterId", id).put("transactionId", "r583-unearned-01")
