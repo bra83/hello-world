@@ -3665,12 +3665,15 @@ class BarbaraRuntime(private val context: Context) {
                 val key = action.optString("idempotencyKey", action.optString("id")).trim()
                 if (key.isBlank()) return deny("IP_TRANSACTION_REQUIRED")
                 val role = c.optString("role").lowercase()
-                // The other Roles require their explicit allocation/benefit-choice UI; do not silently discard choices.
-                if (role !in setOf("netrunner", "lawman")) return deny("ROLE_ADVANCEMENT_CHOICE_FLOW_REQUIRED")
+                if (role !in CpredRoleAdvancement.roles) return deny("UNKNOWN_ROLE")
+                val allocation = action.optJSONObject("allocation")
+                val pharmaceutical = action.optString("pharmaceutical", "")
+                val requestKey = CpredRoleAdvancement.choiceKey(allocation, pharmaceutical)
                 val campaign = campaignStateOf(c)
                 val ledger = campaign.optJSONObject("ipReceiptsV1") ?: JSONObject().also { campaign.put("ipReceiptsV1", it) }
                 ledger.optJSONObject(key)?.let { prior ->
-                    if (prior.optString("type") != type || prior.optString("role") != role) return deny("IP_TRANSACTION_CONFLICT")
+                    if (prior.optString("type") != type || prior.optString("role") != role ||
+                        prior.optString("choiceKey", "[]|") != requestKey) return deny("IP_TRANSACTION_CONFLICT")
                     return JSONObject(prior.toString()).put("replayed", true)
                 }
                 val rank = c.optInt("roleAbilityRank", 0)
@@ -3684,13 +3687,16 @@ class BarbaraRuntime(private val context: Context) {
                 val next = rank + 1
                 val cost = next * 60
                 if (ip < cost) return deny("INSUFFICIENT_IP")
-                val ability = c.optJSONObject("roleAbilityState") ?: JSONObject().also { c.put("roleAbilityState", it) }
-                if (role == "netrunner") ability.put("interfaceRank", next)
+                val ability = c.optJSONObject("roleAbilityState") ?: JSONObject()
+                val advanced = CpredRoleAdvancement.advance(role, rank, ability, allocation, pharmaceutical,
+                    campaign.optJSONObject("market")?.optBoolean("nightMarketActive", false) == true)
+                if (!advanced.optBoolean("ok")) return deny(advanced.optString("reason"))
+                c.put("roleAbilityState", advanced.getJSONObject("state"))
                 c.put("roleAbilityRank", next).put("improvementPoints", ip - cost)
                 active[0].put("rank", next)
                 val receipt = JSONObject().put("ok", true).put("resolved", true).put("blocked", false)
                     .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
-                    .put("role", role).put("rankBefore", rank).put("rankAfter", next).put("ipSpent", cost)
+                    .put("role", role).put("choiceKey", requestKey).put("rankBefore", rank).put("rankAfter", next).put("ipSpent", cost)
                     .put("ipAfter", ip - cost).put("passed", true).put("persisted", true).put("outcome", "ROLE_IMPROVED")
                 ledger.put(key, receipt)
                 persistAdventureMutation()
@@ -4512,4 +4518,102 @@ object CpredAdventureHumanity {
     }
     fun penalty(nominal: Int, borgware: Boolean, medicalGrade: Boolean, eligible: Boolean): Int =
         if (medicalGrade || !eligible || nominal <= 0) 0 else if (borgware) 4 else 2
+}
+
+// Native Role advancement mirrors the reviewed JS adapter. No state mutation on rejection.
+object CpredRoleAdvancement {
+    val roles = setOf("solo", "netrunner", "tech", "medtech", "media", "lawman", "exec", "fixer", "nomad", "rockerboy")
+    private val soloKeys = listOf("damageDeflection", "fumbleRecovery", "initiativeReaction", "precisionAttack", "spotWeakness", "threatDetection")
+    private val makerKeys = listOf("field", "upgrade", "fabrication", "invention")
+    private val medicineKeys = listOf("surgery", "pharmaceuticals", "cryosystem")
+    private val pharmaceuticals = setOf("antibiotic", "rapidetox", "speedheal", "stim", "surge")
+    fun choiceKey(allocation: JSONObject?, pharmaceutical: String): String {
+        val ordered = JSONArray()
+        allocation?.keys()?.asSequence()?.toList()?.sorted()?.forEach { ordered.put(JSONArray().put(it).put(allocation.get(it))) }
+        return ordered.toString() + "|" + pharmaceutical
+    }
+    private fun points(input: JSONObject?, keys: List<String>, rank: Int, total: Int): JSONObject? {
+        if (input == null || input.keys().asSequence().any { it !in keys }) return null
+        val out = JSONObject()
+        for (key in keys) {
+            val value = if (input.has(key)) input.opt(key) else 0
+            if (value !is Number || value.toDouble() != value.toInt().toDouble() || value.toInt() !in 0..rank) return null
+            out.put(key, value.toInt())
+        }
+        return if (keys.sumOf { out.getInt(it) } == total) out else null
+    }
+    private fun soloValid(a: JSONObject) = a.getInt("damageDeflection") % 2 == 0 &&
+        a.getInt("fumbleRecovery") in setOf(0,4) && a.getInt("precisionAttack") in setOf(0,3,6,9)
+    private fun medicineValid(a: JSONObject) = a.getInt("pharmaceuticals") <= 5 && a.getInt("cryosystem") <= 5
+    private fun incremental(old: JSONObject, next: JSONObject, keys: List<String>) =
+        keys.all { next.getInt(it) - old.getInt(it) in 0..1 }
+    private fun slots(rank: Int) = when { rank >= 9 -> 3; rank >= 5 -> 2; rank >= 3 -> 1; else -> 0 }
+    fun advance(role: String, oldRank: Int, original: JSONObject, allocation: JSONObject?, pharmaceutical: String, nightMarket: Boolean = false): JSONObject {
+        fun deny(reason: String) = JSONObject().put("ok", false).put("reason", reason)
+        if (role !in roles || oldRank !in 1..9) return deny("INVALID_PROGRESSION_STATE")
+        val rank = oldRank + 1
+        val state = JSONObject(original.toString())
+        when (role) {
+            "solo" -> {
+                val old = points(state.optJSONObject("combatAwareness"), soloKeys, oldRank, oldRank) ?: return deny("INVALID_EXISTING_ROLE_STATE")
+                if (!soloValid(old)) return deny("INVALID_EXISTING_ROLE_STATE")
+                val next = points(allocation, soloKeys, rank, rank) ?: return deny("INVALID_COMBAT_AWARENESS")
+                if (!soloValid(next)) return deny("INVALID_COMBAT_AWARENESS")
+                state.put("combatAwareness", next)
+            }
+            "tech" -> {
+                val old = points(state.optJSONObject("maker"), makerKeys, oldRank, oldRank*2) ?: return deny("INVALID_EXISTING_ROLE_STATE")
+                val next = points(allocation, makerKeys, rank, rank*2) ?: return deny("INVALID_MAKER_INCREMENT")
+                if (!incremental(old,next,makerKeys)) return deny("INVALID_MAKER_INCREMENT")
+                state.put("maker",next)
+            }
+            "medtech" -> {
+                val old = points(state.optJSONObject("medicine"),medicineKeys,oldRank,oldRank) ?: return deny("INVALID_EXISTING_ROLE_STATE")
+                if (!medicineValid(old)) return deny("INVALID_EXISTING_ROLE_STATE")
+                val next = points(allocation,medicineKeys,rank,rank) ?: return deny("INVALID_MEDICINE_INCREMENT")
+                if (!medicineValid(next) || !incremental(old,next,medicineKeys)) return deny("INVALID_MEDICINE_INCREMENT")
+                if (next.getInt("pharmaceuticals") > old.getInt("pharmaceuticals")) {
+                    val known = state.optJSONArray("pharmaceuticalAccess") ?: JSONArray()
+                    if (pharmaceutical !in pharmaceuticals || (0 until known.length()).any { known.optString(it) == pharmaceutical }) return deny("PHARMACEUTICAL_CHOICE_REQUIRED")
+                    known.put(pharmaceutical); state.put("pharmaceuticalAccess", known)
+                }
+                state.put("medicine", next)
+            }
+            "netrunner" -> {
+                if (state.has("interfaceRank") && state.optInt("interfaceRank") != oldRank) return deny("INVALID_EXISTING_ROLE_STATE")
+                state.put("interfaceRank",rank)
+            }
+            "lawman" -> Unit
+            "media" -> {
+                val tier = when { rank <= 2 -> 0; rank <= 4 -> 1; rank <= 6 -> 2; else -> 3 }
+                state.put("credibility",JSONObject().put("rank",rank).put("tier",tier)
+                    .put("passiveDv",listOf(7,9,11,13)[tier]).put("activeDv",listOf(13,15,17,21)[tier])
+                    .put("believability",listOf(2,3,5,7)[tier]).put("denominator",10))
+            }
+            "fixer" -> {
+                val reach = if (nightMarket && rank >= 5) 8 else when { rank <= 2 -> 2; rank <= 6 -> 5; rank <= 8 -> 6; rank == 9 -> 7; else -> 8 }
+                val haggle = when { rank <= 2 -> "ten_percent"; rank <= 4 -> "buy5_get1"; rank <= 6 -> "job_pay_plus20"; rank <= 8 -> "half_now_half_month"; rank == 9 -> "twenty_percent"; else -> "dangerous_job_double" }
+                state.put("operator",JSONObject().put("rank",rank).put("reachCategoryRank",reach).put("haggle",haggle)
+                    .put("nightMarketEligible",rank>=5).put("midnightMarketEligible",rank>=9))
+            }
+            "rockerboy" -> state.put("charismaticImpact",JSONObject().put("rank",rank).put("tier",(rank+1)/2)
+                .put("convertDv",JSONObject().put("single",8).put("smallGroup",10).put("hugeGroup",12)))
+            "exec" -> {
+                val team = JSONObject().put("rank",rank).put("businesswear",true)
+                    .put("housing",if(rank>=7) "beaverville_house" else "corporate_conapt")
+                    .put("traumaTeam",when {rank>=8 -> "executive"; rank>=6 -> "silver"; else -> JSONObject.NULL})
+                    .put("teamSlots",slots(rank))
+                state.put("teamwork",team)
+                if(slots(rank)>slots(oldRank)) state.put("pendingTeamChoices",state.optInt("pendingTeamChoices",0)+slots(rank)-slots(oldRank))
+            }
+            "nomad" -> {
+                state.put("moto",JSONObject().put("rank",rank).put("skillBonus",rank)
+                    .put("familyVehicleLimit",if(rank==10) JSONObject.NULL else 1)
+                    .put("controlSkills",JSONArray(listOf("drive_land","pilot_air","pilot_sea")))
+                    .put("techSkills",JSONArray(listOf("land_tech","air_tech","sea_tech"))))
+                state.put("pendingMotoChoices",state.optInt("pendingMotoChoices",0)+1)
+            }
+        }
+        return JSONObject().put("ok",true).put("state",state)
+    }
 }
