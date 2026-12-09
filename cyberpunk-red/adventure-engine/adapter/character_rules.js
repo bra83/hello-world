@@ -1,7 +1,7 @@
 import {createWorldClock} from './cpred_world_clock.js';
 import {cyberwareById} from './cpred_cyberware_catalog.js';
 import {humanityProfile} from './cpred_humanity.js';
-import {initialRoleAbilityState,validateRoleAbilityState} from './cpred_role_abilities.js';
+import {initialRoleAbilityState,validateRoleAbilityState,normalizeCombatAwareness,validateMakerAllocation,validateMedicineAllocation,mediaCredibility,execTeamwork,operatorBenefits,rockerboyImpact,nomadMoto,PHARMACEUTICALS} from './cpred_role_abilities.js';
 export const SCHEMA_VERSION = 1;
 export const SYSTEM_ID = 'cyberpunk-red';
 export const ADAPTER_VERSION = '3.4.0';
@@ -301,6 +301,37 @@ export function improveSkill(character,skillId){
  if(!q.affordable)return{ok:false,reason:'insufficient-ip',cost:q.cost};
  const next=structuredClone(character);
  next.skills={...next.skills,[q.skillId]:q.nextRank};
+ next.improvementPoints-=q.cost;
+ return{...q,character:next,ipAfter:next.improvementPoints};
+}
+
+export function roleImprovementQuote(character){
+ const role=String(character?.role||'').toLowerCase(),rank=character?.roleAbilityRank,ip=character?.improvementPoints;
+ if(!ROLES.some(x=>x.id===role)||!Number.isInteger(rank)||rank<1||rank>10||!Number.isInteger(ip)||ip<0)return{ok:false,reason:'invalid-progression-state'};
+ if(rank===10)return{ok:false,reason:'rank-cap'};
+ const history=character.roleHistory||[],active=history.filter(x=>x.active);
+ if(active.length!==1||active[0].role!==role||active[0].rank!==rank)return{ok:false,reason:'role-history-mismatch'};
+ const nextRank=rank+1,cost=nextRank*60;
+ return{ok:true,role,rank,nextRank,cost,affordable:ip>=cost};
+}
+export function improveRole(character,{allocation,pharmaceutical}={}){
+ const q=roleImprovementQuote(character);if(!q.ok)return q;
+ if(!q.affordable)return{ok:false,reason:'insufficient-ip',cost:q.cost};
+ const next=structuredClone(character),state=next.roleAbilityState||{},rank=q.nextRank,oldRank=q.rank;
+ if(!validateRoleAbilityState(character).ok)return{ok:false,reason:'invalid-existing-role-state'};
+ switch(q.role){
+ case 'solo':{const v=normalizeCombatAwareness(allocation||{},rank);if(!v.ok)return{ok:false,reason:'invalid-combat-awareness'};state.combatAwareness=v.allocation;break}
+ case 'tech':{const old=state.maker||{},v=validateMakerAllocation(allocation||{},rank);if(!v.ok||Object.keys(v.allocation).some(k=>v.allocation[k]<Number(old[k]||0)||v.allocation[k]>Number(old[k]||0)+1))return{ok:false,reason:'invalid-maker-increment'};state.maker=v.allocation;break}
+ case 'medtech':{const old=state.medicine||{},v=validateMedicineAllocation(allocation||{},rank);if(!v.ok||Object.keys(v.allocation).some(k=>v.allocation[k]<Number(old[k]||0)||v.allocation[k]>Number(old[k]||0)+1))return{ok:false,reason:'invalid-medicine-increment'};const known=state.pharmaceuticalAccess||[];if(v.allocation.pharmaceuticals>Number(old.pharmaceuticals||0)){if(!PHARMACEUTICALS.includes(pharmaceutical)||known.includes(pharmaceutical))return{ok:false,reason:'pharmaceutical-choice-required'};state.pharmaceuticalAccess=[...known,pharmaceutical]}state.medicine=v.allocation;break}
+ case 'netrunner':state.interfaceRank=rank;break;
+ case 'media':state.credibility=mediaCredibility(rank);break;
+ case 'lawman':break;
+ case 'fixer':state.operator=operatorBenefits(rank,{nightMarketActive:next.campaignState?.market?.nightMarketActive===true});break;
+ case 'rockerboy':state.charismaticImpact=rockerboyImpact(rank);break;
+ case 'exec':{const before=execTeamwork(oldRank),after=execTeamwork(rank);state.teamwork=after;if(after.teamSlots>before.teamSlots)state.pendingTeamChoices=(state.pendingTeamChoices||0)+after.teamSlots-before.teamSlots;break}
+ case 'nomad':state.moto=nomadMoto(rank);state.pendingMotoChoices=(state.pendingMotoChoices||0)+1;break;
+ }
+ next.roleAbilityState=state;next.roleAbilityRank=rank;next.roleHistory.find(x=>x.active).rank=rank;
  next.improvementPoints-=q.cost;
  return{...q,character:next,ipAfter:next.improvementPoints};
 }

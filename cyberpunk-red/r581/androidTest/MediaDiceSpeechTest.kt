@@ -420,6 +420,18 @@ class MediaDiceSpeechTest {
    assertEquals(0, humanityCheck.getInt("emp"))
    assertTrue(humanityCheck.getBoolean("gmControl"))
    assertEquals(5, saved().getJSONObject("stats").getInt("EMP"))
+   val beforeRole = saved()
+   beforeRole.put("improvementPoints", 300).put("roleHistory", org.json.JSONArray()
+     .put(JSONObject().put("role", "netrunner").put("rank", 3).put("active", true)))
+   runBlocking { dao.upsert(CyberpunkCharacterEntity(id, beforeRole.toString(), System.currentTimeMillis())) }
+   val promote = JSONObject().put("type", "IMPROVE_ROLE").put("id", "role-ip-1")
+   val promoted = act(promote)
+   assertTrue(promoted.optBoolean("ok"))
+   assertEquals(4, saved().getInt("roleAbilityRank"))
+   assertEquals(4, saved().getJSONObject("roleAbilityState").getInt("interfaceRank"))
+   assertEquals(60, saved().getInt("improvementPoints"))
+   assertTrue(act(promote).optBoolean("replayed"))
+   assertEquals("IP_TRANSACTION_CONFLICT", act(JSONObject().put("type", "IMPROVE_SKILL").put("id", "role-ip-1").put("skillId", "perception")).optString("reason"))
    val payout = host.walletCreditMissionReward(
      JSONObject().put("accountId", "acct:r583").put("campaignId", "cpred-r583-test")
        .put("characterId", id).put("transactionId", "r583-unearned-01")

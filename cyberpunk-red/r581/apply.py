@@ -26,6 +26,14 @@ def apply(root):
     adapters = app / 'cyberpunk_host_adapters.js'
     if adapters.exists():
         s = adapters.read_text(encoding='utf-8')
+        # Register audited progression actions without replacing unrelated packaged bridge logic.
+        old_actions = "'WORLD_TIME_ADVANCE','ITEM_USE',"
+        new_actions = "'WORLD_TIME_ADVANCE','ITEM_USE','IMPROVE_SKILL','IMPROVE_ROLE',"
+        if new_actions not in s:
+            if s.count(old_actions) != 1:
+                raise RuntimeError("Packaged bridge action registry anchor missing or ambiguous")
+            s = s.replace(old_actions, new_actions)
+            adapters.write_text(s, encoding='utf-8')
         old_timeout = "requestBrowserResolver(action, payload, 80)"
         new_timeout = "requestBrowserResolver(action, payload, 5000)"
         if old_timeout in s:

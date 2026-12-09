@@ -3660,6 +3660,43 @@ class BarbaraRuntime(private val context: Context) {
                 return res
             }
 
+            "IMPROVE_ROLE" -> {
+                val deny = { reason: String -> JSONObject().put("ok", false).put("resolved", false).put("blocked", true).put("reason", reason) }
+                val key = action.optString("idempotencyKey", action.optString("id")).trim()
+                if (key.isBlank()) return deny("IP_TRANSACTION_REQUIRED")
+                val role = c.optString("role").lowercase()
+                // The other Roles require their explicit allocation/benefit-choice UI; do not silently discard choices.
+                if (role !in setOf("netrunner", "lawman")) return deny("ROLE_ADVANCEMENT_CHOICE_FLOW_REQUIRED")
+                val campaign = campaignStateOf(c)
+                val ledger = campaign.optJSONObject("ipReceiptsV1") ?: JSONObject().also { campaign.put("ipReceiptsV1", it) }
+                ledger.optJSONObject(key)?.let { prior ->
+                    if (prior.optString("type") != type || prior.optString("role") != role) return deny("IP_TRANSACTION_CONFLICT")
+                    return JSONObject(prior.toString()).put("replayed", true)
+                }
+                val rank = c.optInt("roleAbilityRank", 0)
+                val ip = c.optInt("improvementPoints", -1)
+                if (rank !in 1..10 || ip < 0) return deny("INVALID_PROGRESSION_STATE")
+                if (rank == 10) return deny("ROLE_RANK_CAP")
+                val history = c.optJSONArray("roleHistory") ?: return deny("ROLE_HISTORY_REQUIRED")
+                val active = (0 until history.length()).mapNotNull { history.optJSONObject(it) }.filter { it.optBoolean("active") }
+                if (active.size != 1 || !active[0].optString("role").equals(role, true) || active[0].optInt("rank") != rank)
+                    return deny("ROLE_HISTORY_MISMATCH")
+                val next = rank + 1
+                val cost = next * 60
+                if (ip < cost) return deny("INSUFFICIENT_IP")
+                val ability = c.optJSONObject("roleAbilityState") ?: JSONObject().also { c.put("roleAbilityState", it) }
+                if (role == "netrunner") ability.put("interfaceRank", next)
+                c.put("roleAbilityRank", next).put("improvementPoints", ip - cost)
+                active[0].put("rank", next)
+                val receipt = JSONObject().put("ok", true).put("resolved", true).put("blocked", false)
+                    .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
+                    .put("role", role).put("rankBefore", rank).put("rankAfter", next).put("ipSpent", cost)
+                    .put("ipAfter", ip - cost).put("passed", true).put("persisted", true).put("outcome", "ROLE_IMPROVED")
+                ledger.put(key, receipt)
+                persistAdventureMutation()
+                return receipt
+            }
+
             "IMPROVE_SKILL" -> {
                 val deny = { reason: String -> JSONObject().put("ok", false).put("resolved", false)
                     .put("blocked", true).put("reason", reason) }
@@ -3674,7 +3711,7 @@ class BarbaraRuntime(private val context: Context) {
                 val ledger = campaign.optJSONObject("ipReceiptsV1") ?: JSONObject().also { campaign.put("ipReceiptsV1", it) }
                 val prior = ledger.optJSONObject(key)
                 if (prior != null) {
-                    if (prior.optString("skillId") != skillId) return deny("IP_TRANSACTION_CONFLICT")
+                    if (prior.optString("type") != type || prior.optString("skillId") != skillId) return deny("IP_TRANSACTION_CONFLICT")
                     return JSONObject(prior.toString()).put("replayed", true)
                 }
                 val rank = if (skills.has(skillId)) skills.optInt(skillId, -1) else skillRank(skillId)
