@@ -42,8 +42,12 @@ def apply(root):
             print('Patched cyberpunk_host_adapters.js timeout to 5000ms')
             
     # Campaign audit: copy only known, compatible packaged modules.
-    for name in ('character_rules.js', 'cpred_role_abilities.js', 'cpred_netrun.js', 'cpred_humanity.js'):
-        source = here.parent / 'adventure-engine' / 'adapter' / name
+    for folder, names in (
+        ('adapter', ('character_rules.js', 'cpred_role_abilities.js', 'cpred_netrun.js', 'cpred_humanity.js')),
+        ('runtime', ('adventure_engine.js', 'adventure_engine_v2.js')),
+    ):
+      for name in names:
+        source = here.parent / 'adventure-engine' / folder / name
         targets = list(app.parent.rglob(name))
         if len(targets) != 1:
             raise RuntimeError(f'Expected exactly one packaged {name}, found {len(targets)}')

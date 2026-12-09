@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {AdventureRuntime,AdventurePersistence,migrateAdventureState} from '../runtime/adventure_engine_v2.js';
+const index=JSON.parse(fs.readFileSync(new URL('../modules/index.json',import.meta.url)));
+const modules=index.modules.map(e=>JSON.parse(fs.readFileSync(new URL('../modules/'+e.path,import.meta.url))));
+const rng={random:()=>0,int:()=>0};
+const get=id=>modules.find(m=>m.id===id);
+test('all 18 adventure modules start and recover their runtime snapshot without narrative or RAG',async()=>{
+ for(const m of modules){
+  let stored=null;
+  const persistence=new AdventurePersistence({readState:()=>stored,writeState:s=>{stored=JSON.parse(JSON.stringify(s))}});
+  const rt=new AdventureRuntime(m,{rng,persistence});
+  await rt.start({mode:'OFFICIAL_ADVENTURE',campaignId:'audit-'+m.id});
+  const snapshot=rt.snapshot();
+  const reopened=new AdventureRuntime(m,{rng,persistence,state:migrateAdventureState(stored,m)});
+  assert.equal(reopened.state.adventureId,m.id);
+  assert.equal(reopened.state.currentLocationId,snapshot.currentLocationId);
+  assert.equal(reopened.state.currentSceneId,snapshot.currentSceneId);
+  assert.deepEqual(reopened.state.flags,snapshot.flags);
+  assert.deepEqual(reopened.state.triggeredEventIds,snapshot.triggeredEventIds);
+ }
+});
+test('all authored ADD_HISTORY consequences execute and survive reload, without duplicate entries',async()=>{
+ let count=0;
+ for(const m of modules){
+  const rt=new AdventureRuntime(m,{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+  for(const ev of m.events||[])for(const [i,c] of (ev.consequences||[]).entries()){
+   if(c.type!=='ADD_HISTORY')continue;
+   const key='audit:'+ev.id+':'+i,before=rt.state.history.length;
+   assert.equal(rt.applyConsequences([c],{sourceId:key,idempotencyPrefix:key}).applied.length,1);
+   assert.equal(rt.state.history.length,before+1);
+   const reopened=new AdventureRuntime(m,{rng,state:JSON.parse(JSON.stringify(rt.snapshot()))});
+   assert.equal(reopened.applyConsequences([c],{sourceId:key,idempotencyPrefix:key}).applied.length,0);
+   assert.equal(reopened.state.history.length,before+1);count++;
+  }
+ }
+ assert.equal(count,33);
+});
+test('legacy event formats respect authored conditions, location and explicit player branch',async()=>{
+ const m=get('tales_red_reaping_reaper'),rt=new AdventureRuntime(m,{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ assert.equal((await rt.processEvent({type:'PLAYER_CHOICE'})).length,0);
+ await rt.enterLocation('rtr_forlorn_hope');
+ const result=await rt.processEvent({type:'PLAYER_CHOICE',eventId:'rtr_event_accept_job'},{source:'host'});
+ assert.equal(result.length,1);assert.equal(rt.state.flags.rtr_job_accepted,true);
+ assert.equal((await rt.processEvent({type:'PLAYER_CHOICE',eventId:'rtr_event_accept_job'},{source:'host'})).length,0);
+ const sv=new AdventureRuntime(get('tales_red_staying_vigilant'),{rng});await sv.start({mode:'OFFICIAL_ADVENTURE'});
+ const denied=await sv.processEvent({type:'AUTHORED_EVENT',eventId:'sv_event_choose_tent_city'},{source:'host'});
+ assert.equal(denied.length,0);
+ assert.equal((await sv.processEvent({type:'AUTHORED_EVENT',eventId:'sv_event_accept_job'},{source:'host'})).length,1);
+ assert.equal((await sv.processEvent({type:'AUTHORED_EVENT',eventId:'sv_event_choose_tent_city'},{source:'host'})).length,1);
+ assert.equal(sv.state.flags.sv_route_tent_city,true);assert.notEqual(sv.state.flags.sv_route_alley,true);
+});
+test('unqualified rule-result cannot advance an authored objective without host result',async()=>{
+ const m=get('tales_red_reaping_reaper'),rt=new AdventureRuntime(m,{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ rt.state.flags.rtr_scanner_acquired=true;await rt.enterLocation('rtr_virtex_transmitter');
+ const event={type:'RULES_RESULT',eventId:'rtr_event_stop_broadcast'};
+ assert.equal((await rt.processEvent(event,{source:'host'})).length,0);
+ assert.equal((await rt.processEvent({...event,ruleResult:{ok:true,resolved:true,passed:false}},{source:'host'})).length,0);
+ assert.equal((await rt.processEvent({...event,ruleResult:{ok:true,resolved:true,passed:true}},{source:'host'})).length,1);
+ assert.equal(rt.state.flags.rtr_broadcast_stopped,true);
+});

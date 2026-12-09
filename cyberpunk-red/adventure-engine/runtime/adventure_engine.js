@@ -351,6 +351,7 @@ export class AdventureConsequenceEngine {
       case ConsequenceType.UPDATE_WORLD_STATE:
         state.worldChanges[target||'world']={...(state.worldChanges[target||'world']||{}),...(typeof c.value==='object'?c.value:{value:c.value}),updatedAt:nowIso()};
         if(this.worldAdapter?.applyAdventureWorldChange)this.worldAdapter.applyAdventureWorldChange({target,value:c.value,reason:c.reason,sourceId}); break;
+      case 'ADD_HISTORY': // Authored Street Stories alias, same durable history semantics.
       case ConsequenceType.APPEND_HISTORY:
         state.history.push({...obj(c.value),timestamp:c.timestamp||nowIso(),sourceId:sourceId||c.sourceId||null}); break;
       default: throw new AdventureError('UNKNOWN_CONSEQUENCE','Unsupported consequence '+type,c);

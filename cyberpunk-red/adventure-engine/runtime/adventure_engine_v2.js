@@ -9,6 +9,20 @@ export {
 const list=value=>Array.isArray(value)?value:[];
 const clone=value=>value==null?value:JSON.parse(JSON.stringify(value));
 const norm=value=>String(value??'').trim();
+const eventType=value=>{
+ const t=norm(value).toUpperCase();
+ return ({CHOICE:'ON_PLAYER_CHOICE',PLAYER_CHOICE:'ON_PLAYER_CHOICE',PLAYER_ACTION:'ON_PLAYER_ACTION',RULES_RESULT:'RULE_RESULT',RULES_RESOLUTION:'RULE_RESULT'})[t]||t;
+};
+const explicitTypes=new Set(['ON_PLAYER_CHOICE','ON_PLAYER_ACTION','RULE_RESULT','DISCOVERY','SCENE_RESOLUTION','RESOLUTION','AUTHORED_EVENT','STATE']);
+function normalizedEvent(ev){
+ const source=typeof ev.trigger==='string'?{type:ev.trigger}:ev.trigger||{};
+ return {...ev,
+   trigger:{...source,type:eventType(source.type||ev.triggerType||ev.type||'AUTHORED_EVENT')},
+   prerequisites:[...list(ev.prerequisites),...list(ev.conditions),...list(ev.triggerConditions)],
+   locationRestrictions:list(ev.locationRestrictions).length?ev.locationRestrictions:(ev.locationId?[ev.locationId]:[]),
+   repeatPolicy:ev.repeatPolicy||(ev.repeatable===true||ev.once===false?'REPEATABLE':'ONCE')
+ };
+}
 
 export class AdventureValidator extends Core.AdventureValidator {
   validateModule(module){
@@ -58,7 +72,20 @@ export class AdventureRuntime extends Core.AdventureRuntime {
   }
 
   matchingEvents(event,context={}){
-    return this.triggerEngine.matching(this.module,event,this.state,context).filter(ev=>{
+    const incoming={...event,type:eventType(event?.type)};
+    const explicitId=norm(incoming.eventId);
+    const candidates=list(this.module.events).map(normalizedEvent).filter(ev=>{
+      if(explicitId&&ev.id!==explicitId)return false;
+      // A broad player action/choice cannot select every authored branch.
+      if(!ev.trigger.target&&explicitTypes.has(ev.trigger.type)&&!explicitId)return false;
+      // Legacy rule-result beats without their own resolver need explicit successful host evidence.
+      if(ev.trigger.type==='RULE_RESULT'&&!list(ev.ruleActions).length){
+        const r=incoming.ruleResult;
+        if(context.source!=='host'||r?.ok!==true||r?.resolved!==true||r?.blocked===true||r?.passed===false||r?.success===false)return false;
+      }
+      return true;
+    });
+    return this.triggerEngine.matching({...this.module,events:candidates},incoming,this.state,context).filter(ev=>{
       if(list(ev.locationRestrictions).length&&!ev.locationRestrictions.includes(this.state.currentLocationId))return false;
       if(list(ev.timeRestrictions).length){
         const clock=context.worldClock||context.clock||{};
@@ -80,6 +107,8 @@ export class AdventureRuntime extends Core.AdventureRuntime {
     const matched=this.matchingEvents(event,context),results=[];
     for(const ev of matched){
       const policy=norm(ev.repeatPolicy||'ONCE').toUpperCase(),already=this.state.triggeredEventIds.includes(ev.id);
+      // Earlier events in the same batch may have invalidated later prerequisites.
+      if(!this.conditionEngine.all(ev.prerequisites,this.state,{...context,event}))continue;
       if((policy==='ONCE'||policy==='UNTIL_SUCCESS')&&already)continue;
       const ruleResults=await this.resolveRuleActions(ev.ruleActions,{event:ev,context:{...context,event}});
       const requiredBlocked=ruleResults.some((r,index)=>list(ev.ruleActions)[index]?.required!==false&&(r?.ok!==true||r?.resolved!==true||r?.blocked===true||r?.passed===false||r?.success===false));
