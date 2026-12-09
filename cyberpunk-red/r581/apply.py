@@ -28,7 +28,7 @@ def apply(root):
         s = adapters.read_text(encoding='utf-8')
         # Register audited progression actions without replacing unrelated packaged bridge logic.
         old_actions = "'WORLD_TIME_ADVANCE','ITEM_USE',"
-        new_actions = "'WORLD_TIME_ADVANCE','ITEM_USE','IMPROVE_SKILL','IMPROVE_ROLE',"
+        new_actions = "'WORLD_TIME_ADVANCE','ITEM_USE','IMPROVE_SKILL','IMPROVE_ROLE','ACQUIRE_ROLE',"
         if new_actions not in s:
             if s.count(old_actions) != 1:
                 raise RuntimeError("Packaged bridge action registry anchor missing or ambiguous")
