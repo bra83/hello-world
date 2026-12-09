@@ -973,9 +973,8 @@ class BarbaraRuntime(private val context: Context) {
     private fun validateNetrunTransition(previous: JSONObject, next: JSONObject, action: String, evidence: JSONObject) {
         val allowed = setOf("net_new_turn", "net_jack", "net_scanner", "net_pathfinder", "net_backdoor", "net_eye_dee", "net_control", "net_zap", "net_slide", "net_cloak", "net_virus", "net_advance", "net_sixgun_extra_action")
         require(action in allowed) { "NET Action não suportada" }
-        require(previous.optString("role").equals("netrunner", true) && next.optString("role").equals("netrunner", true)) { "Interface exige Netrunner" }
-        val rank = previous.optInt("roleAbilityRank", 0)
-        require(rank in 1..10 && next.optInt("roleAbilityRank", 0) == rank) { "Grau de Interface inválido" }
+        val rank = CpredRoleAdvancement.rankOf(previous,"netrunner")
+        require(rank in 1..10 && CpredRoleAdvancement.rankOf(next,"netrunner") == rank) { "Grau de Interface inválido" }
         val key = evidence.getString("architectureKey")
         val before = netArchitecture(previous, key)
         val after = netArchitecture(next, key)
@@ -986,9 +985,14 @@ class BarbaraRuntime(private val context: Context) {
         val sixgunActive = streetDrugActive(next, "sixgun")
         val sixgunBoostedThisTurn = sixgunActive && after.optInt("sixgunExtraActionTurn", -1) == after.optInt("turn", -2)
         val baseBudget = when (rank) { in 1..3 -> 2; in 4..6 -> 3; in 7..9 -> 4; else -> 5 }
-        require(actionsAfter >= 0 && actionsAfter <= actionsMax && actionsMax in 2..(baseBudget + if (sixgunBoostedThisTurn) 1 else 0)) { "Orçamento de NET Actions inválido" }
-        if (action == "net_new_turn") {
+        val disconnect = action == "net_jack" && before.optBoolean("jackedIn",false) && !after.optBoolean("jackedIn",false)
+        require(CpredNetStateGuard.validBudget(actionsAfter,actionsMax,baseBudget,sixgunBoostedThisTurn,disconnect)) { "Orçamento de NET Actions inválido" }
+        if (disconnect) {
+            require(before.optInt("actionsUsed",0) < before.optInt("actionsMax",0)) { "Jack Out exige NET Action disponível" }
+            require(before.optInt("safeJackOutLockedUntilTurn",0) <= before.optInt("turn",1)) { "Jack Out bloqueado" }
+        } else if (action == "net_new_turn") {
             require(actionsAfter == 0 && evidence.getInt("turnAfter") > evidence.getInt("turnBefore")) { "Novo turno NET inválido" }
+            if(before.length()>0) require(CpredNetStateGuard.validTurn(before.optInt("turn",1),after.optInt("turn",0),evidence.getInt("turnBefore"),evidence.getInt("turnAfter"))) { "Novo turno NET não corresponde ao estado persistido" }
         } else if (action == "net_advance" || action == "net_scanner") {
             require(actionsAfter == actionsBefore) { if (action == "net_scanner") "Scanner usa Meat Action, não NET Action" else "Movimento entre floors não consome NET Action" }
             if (action == "net_scanner" && evidence.optBoolean("consumesMeatAction", false) && combatFlow(previous).optBoolean("active", false)) {
@@ -1012,7 +1016,10 @@ class BarbaraRuntime(private val context: Context) {
         val floors = after.optJSONArray("floors") ?: JSONArray()
         val floor = after.optInt("currentFloor", -1)
         require(floors.length() in 2..30 && floor in 0 until floors.length()) { "Floor NET inválido" }
-        require(kotlin.math.abs(evidence.getInt("floorAfter") - evidence.getInt("floorBefore")) <= 1) { "Salto de floor inválido" }
+        if(disconnect) require(floor==0) { "Jack Out deve retornar à entrada" }
+        else require(kotlin.math.abs(evidence.getInt("floorAfter") - evidence.getInt("floorBefore")) <= 1) { "Salto de floor inválido" }
+        if(action=="net_advance" && before.optInt("depthLockedUntilTurn",0)>before.optInt("turn",1))
+            require(floor==before.optInt("currentFloor",0)) { "Movimento NET bloqueado" }
         if (action == "net_virus") {
             require(evidence.getInt("dv") in 6..30 && evidence.getInt("requiredActions") in 1..10 && evidence.getString("effect").isNotBlank()) { "Parâmetros do Virus inválidos" }
         }
@@ -4777,4 +4784,12 @@ object CpredCampaignLedger {
         receipts.put(id,receipt);next.put("improvementPoints",ip+amount)
         return JSONObject().put("ok",true).put("resolved",true).put("receipt",receipt).put("character",next)
     }
+}
+
+// Pure native validation of NET turn transitions, including the disconnected zero-budget state.
+object CpredNetStateGuard {
+    fun validBudget(used:Int,max:Int,base:Int,sixgun:Boolean,disconnect:Boolean):Boolean =
+        if(disconnect) used==0 && max==0 else base in 2..5 && max in 2..(base+if(sixgun)1 else 0) && used in 0..max
+    fun validTurn(before:Int,after:Int,claimedBefore:Int,claimedAfter:Int):Boolean =
+        before>=1 && before<Int.MAX_VALUE && after==before+1 && claimedBefore==before && claimedAfter==after
 }

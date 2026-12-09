@@ -70,4 +70,14 @@ fun main() {
     checkCase(wallet.getJSONObject("economy").getInt("equipmentBudget")==99,"budget preserved")
     checkCase(!CpredCampaignLedger.creditWallet(c,Int.MAX_VALUE).optBoolean("ok"),"overflow")
     println("NATIVE_CAMPAIGN_LEDGER_PASS $count checks")
+    count=0
+    checkCase(CpredNetStateGuard.validBudget(0,0,3,false,true),"disconnect zero budget")
+    checkCase(!CpredNetStateGuard.validBudget(1,3,3,false,true),"disconnect residual budget")
+    checkCase(!CpredNetStateGuard.validBudget(0,0,3,false,false),"connected zero budget")
+    checkCase(CpredNetStateGuard.validBudget(3,4,3,true,false),"Sixgun extra")
+    checkCase(!CpredNetStateGuard.validBudget(3,4,3,false,false),"unearned extra")
+    checkCase(CpredNetStateGuard.validTurn(2,3,2,3),"next turn")
+    checkCase(!CpredNetStateGuard.validTurn(2,4,2,4),"skipped turn")
+    checkCase(!CpredNetStateGuard.validTurn(2,3,1,3),"forged turn")
+    println("NATIVE_NET_STATE_PASS $count checks")
 }

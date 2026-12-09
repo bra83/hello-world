@@ -44,3 +44,32 @@ test('ICE cannot attack twice in the same persisted turn or after disconnect',()
  s=JSON.parse(JSON.stringify(s));assert.equal(resolveCurrentBlackIceTurn({...args,state:s}).reason,'black-ice-turn-already-resolved');assert.equal(c.derived.hp,hp);
  s.jackedIn=false;assert.equal(resolveCurrentBlackIceTurn({...args,state:s}).ok,false);
 });
+
+import {pathfinder,backdoor,advanceFloor,applyBlackIceEffect,activateProgram} from '../adapter/cpred_netrun.mjs';
+test('NET boosters only affect their installed and rezzed checks',()=>{
+ const s={currentFloor:0,floors:[{type:'password',dv:8},{type:'root'}],actionsMax:3,actionsUsed:0,cyberdeck:{programs:['worm','see_ya'],rezzedPrograms:['worm','see_ya']}};
+ assert.equal(pathfinder(s,2,()=>0.5).check,10);
+ assert.equal(backdoor(s,2,()=>0.5).success,true);
+ const noBoost={currentFloor:0,floors:[{type:'password',dv:8}],actionsMax:2,actionsUsed:0,cyberdeck:{programs:[],rezzedPrograms:['worm']}};
+ assert.equal(backdoor(noBoost,2,()=>0.5).success,false);
+});
+test('ICE effects respect Shield and Armor, and destroyed programs cannot remain rezzed',()=>{
+ const c={derived:{hp:40},campaignState:{}},s={cyberdeck:{programs:['shield','armor'],rezzedPrograms:['shield','armor'],programRez:{shield:7,armor:7}}};
+ const first=applyBlackIceEffect({character:c,state:s,iceId:'wisp',rng:()=>0.99});
+ assert.equal(first.brainDamage,0);assert.equal(first.blockedBy,'shield');assert.equal(c.derived.hp,40);
+ const next=applyBlackIceEffect({character:c,state:s,iceId:'wisp',rng:()=>0.99});
+ assert.equal(next.brainDamage,2);assert.equal(c.derived.hp,38);assert.equal(c.hp,38);
+ applyBlackIceEffect({character:c,state:s,iceId:'asp',rng:()=>0.99});
+ assert.deepEqual(s.cyberdeck.programs,['shield']);assert.deepEqual(s.cyberdeck.rezzedPrograms,[]);assert.equal(s.cyberdeck.programRez.armor,undefined);
+});
+test('Slide penalty, once per turn and depth locks are enforced before spending',()=>{
+ const f={type:'blackIce',...ice('wisp',15)},s={jackedIn:true,currentFloor:0,floors:[f,{type:'root'}],actionsMax:5,actionsUsed:0,turn:1,slidePenalty:2};
+ assert.equal(slideCurrent(s,4,()=>0.5).success,false);
+ assert.equal(slideCurrent(s,4,()=>0.5).reason,'slide-already-used-this-turn');assert.equal(s.actionsUsed,1);
+ startNetTurn(s,4);s.depthLockedUntilTurn=3;assert.equal(slideCurrent(s,4,()=>0.5).reason,'depth-locked');assert.equal(s.actionsUsed,0);
+ assert.equal(advanceFloor({...s,floors:[{type:'file'},{type:'root'}]}),false);
+});
+test('attacker program cannot be activated without a target',()=>{
+ const s={actionsMax:2,actionsUsed:0,cyberdeck:{programs:['sword'],rezzedPrograms:[]}};
+ assert.equal(activateProgram(s,'sword').reason,'attacker-requires-target');assert.equal(s.actionsUsed,0);
+});

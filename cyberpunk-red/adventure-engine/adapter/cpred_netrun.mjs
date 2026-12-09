@@ -73,8 +73,10 @@ export function clearBlackIceStealthBypass(state){for(const f of state?.floors||
 export function startNetTurn(state,interfaceRank){state.actionsUsed=0;const penalty=Math.max(0,Math.trunc(Number(state.nextNetActionPenalty)||0));state.actionsMax=netActionsForInterface(interfaceRank)===0?0:Math.max(2,netActionsForInterface(interfaceRank)-penalty);state.nextNetActionPenalty=0;state.turn=(state.turn||0)+1;return state}
 export function spendNetAction(state){const max=state?.actionsMax??0,used=state?.actionsUsed??0;if(!Number.isInteger(max)||max<1||!Number.isInteger(used)||used<0||used>=max)return false;state.actionsUsed=used+1;return true}
 export function pathfinder(state,interfaceRank,rng=Math.random){
+  if(!netActionsForInterface(interfaceRank)||!Array.isArray(state?.floors)||!state.floors[state.currentFloor])return{ok:false,reason:'invalid-runner-or-floor'};
   if(!spendNetAction(state))return {ok:false,reason:'no-actions'};
-  const roll=rollD10Critical(rng),check=Number(interfaceRank||0)+roll.total;let revealed=0;
+  const roll=rollD10Critical(rng),check=Number(interfaceRank)+roll.total+netBooster(state,'see_ya');let revealed=0;
+  if(check<=0)return{ok:true,check,roll,revealed};
   for(let i=state.currentFloor;i<state.floors.length;i++){
     const f=state.floors[i];f.revealed=true;revealed++;
     if(f.type==='password'&&Number(f.dv)>check)break;
@@ -86,7 +88,7 @@ export function pathfinder(state,interfaceRank,rng=Math.random){
 export function backdoor(state,interfaceRank,rng=Math.random){
   const f=state.floors[state.currentFloor];if(!f||f.type!=='password')return {ok:false,reason:'not-password'};
   if(!spendNetAction(state))return {ok:false,reason:'no-actions'};
-  const check=interfaceCheck(interfaceRank,f.dv,rng);if(check.success){f.passed=true;if(state.currentFloor<state.floors.length-1)state.currentFloor++;state.floors[state.currentFloor].revealed=true;}
+  const check=interfaceCheck(interfaceRank+netBooster(state,'worm'),f.dv,rng);if(check.success){f.passed=true;if(state.currentFloor<state.floors.length-1)state.currentFloor++;state.floors[state.currentFloor].revealed=true;}
   return {ok:true,...check};
 }
 export function eyeDee(state,interfaceRank,rng=Math.random){
@@ -105,7 +107,7 @@ export function zapCurrent(state,interfaceRank,rng=Math.random){
   const out=zap({interfaceRank,targetDefense:ice.defense,targetRez:ice.rez,rng});ice.rez=out.newRez;if(ice!==f)syncIceScalar(f);else f.rez=out.newRez;let progress={advancedFloor:false,nextIceId:null};if(ice.rez<=0){ice.derezzed=true;progress=advanceAfterIce(state,f)}return {ok:true,...out,iceId:ice.iceId||f.iceId,...progress};
 }
 export function scanner(state,interfaceRank,dv=6,rng=Math.random){const check=interfaceCheck(interfaceRank,dv,rng);state.accessPointScanned=check.success;return{ok:true,...check,found:check.success,meatAction:true}}
-export function slideCurrent(state,interfaceRank,rng=Math.random){const f=state.floors[state.currentFloor],ice=currentIceInstance(f);if(!f||f.type!=='blackIce'||!ice||iceCleared(ice))return{ok:false,reason:'not-black-ice'};if(!spendNetAction(state))return{ok:false,reason:'no-actions'};const attackRoll=rollD10Critical(rng),defenseRoll=rollD10Critical(rng),attack=Number(interfaceRank||0)+attackRoll.total,defense=Number(ice.perception??ice.defense??0)+defenseRoll.total,success=attack>defense;let progress={advancedFloor:false,nextIceId:null};if(success){ice.slid=true;if(ice===f)f.slid=true;progress=advanceAfterIce(state,f)}return{ok:true,success,attack,defense,attackRoll,defenseRoll,iceId:ice.iceId||f.iceId,...progress}}
+export function slideCurrent(state,interfaceRank,rng=Math.random){const f=state.floors[state.currentFloor],ice=currentIceInstance(f);if(!f||f.type!=='blackIce'||!ice||iceCleared(ice))return{ok:false,reason:'not-black-ice'};if(Number(state.depthLockedUntilTurn||0)>Number(state.turn||1))return{ok:false,reason:'depth-locked'};if(state.lastSlideTurn===Number(state.turn||1))return{ok:false,reason:'slide-already-used-this-turn'};if(!spendNetAction(state))return{ok:false,reason:'no-actions'};state.lastSlideTurn=Number(state.turn||1);const attackRoll=rollD10Critical(rng),defenseRoll=rollD10Critical(rng),attack=Number(interfaceRank||0)+attackRoll.total-Math.max(0,Number(state.slidePenalty||0)),defense=Number(ice.perception??ice.defense??0)+defenseRoll.total,success=attack>defense;let progress={advancedFloor:false,nextIceId:null};if(success){ice.slid=true;if(ice===f)f.slid=true;progress=advanceAfterIce(state,f)}return{ok:true,success,attack,defense,attackRoll,defenseRoll,iceId:ice.iceId||f.iceId,...progress}}
 export function installVirus(state,interfaceRank,{dv,requiredActions,effect}={},rng=Math.random){
  const f=state?.floors?.[state.currentFloor];
  if(!f||f.type!=='root')return{ok:false,reason:'not-root'};
@@ -123,7 +125,7 @@ export function installVirus(state,interfaceRank,{dv,requiredActions,effect}={},
  return{ok:true,complete:true,...check,effect:draft.effect};
 }
 export function advanceFloor(state){
-  const f=state.floors[state.currentFloor];if(!f)return false;
+  const f=state?.floors?.[state.currentFloor];if(!f||Number(state.depthLockedUntilTurn||0)>Number(state.turn||1))return false;
   if(f.type==='password'&&!f.passed)return false;if(f.type==='blackIce'&&!sourceIceFloorCleared(f))return false;
   if(state.currentFloor<state.floors.length-1){state.currentFloor++;state.floors[state.currentFloor].revealed=true;return true;}return false;
 }
@@ -150,17 +152,18 @@ export const BLACK_ICE={
 export function deckSlotsUsed({programs=[],blackIce=[],hardware=[]}={}){return programs.reduce((s,id)=>s+(NET_PROGRAMS[id]?.slots||1),0)+blackIce.reduce((s,id)=>s+(BLACK_ICE[id]?2:0),0)+hardware.length}
 export function validateCyberdeckLoadout(loadout={}){const capacity=Math.max(1,Number(loadout.capacity||7));const used=deckSlotsUsed(loadout);return{ok:used<=capacity,used,capacity,free:capacity-used}}
 
+function netBooster(state,id){return state?.cyberdeck?.rezzedPrograms?.includes(id)&&state.cyberdeck.programs?.includes(id)?2:0}
 function deckOf(state){state.cyberdeck=state.cyberdeck||{programs:[],rezzedPrograms:[],programRez:{}};state.cyberdeck.programs=Array.isArray(state.cyberdeck.programs)?state.cyberdeck.programs:[];state.cyberdeck.rezzedPrograms=Array.isArray(state.cyberdeck.rezzedPrograms)?state.cyberdeck.rezzedPrograms:[];state.cyberdeck.programRez=state.cyberdeck.programRez||{};state.cyberdeck.programUseRound=state.cyberdeck.programUseRound||{};state.cyberdeck.oncePerNetrunUsed=state.cyberdeck.oncePerNetrunUsed||{};return state.cyberdeck}
 function currentMeatRound(state){return Math.max(1,Math.trunc(Number(state?.meatRound??state?.turn??1)))}
 export function canActivateProgram(state,programId){
  const program=NET_PROGRAMS[programId],deck=deckOf(state||{});if(!program)return{ok:false,reason:'unknown-program'};if(!deck.programs.includes(programId))return{ok:false,reason:'program-not-installed'};if(deck.rezzedPrograms.includes(programId))return{ok:false,reason:'program-already-rezzed'};const round=currentMeatRound(state);if(Number(deck.programUseRound[programId]||0)===round)return{ok:false,reason:'program-already-activated-this-round',round};if(program.oncePerNetrun&&deck.oncePerNetrunUsed[programId])return{ok:false,reason:'program-once-per-netrun-used'};return{ok:true,program,round}}
-export function activateProgram(state,programId,{spendAction=true}={}){const can=canActivateProgram(state,programId);if(!can.ok)return can;if(spendAction&&!spendNetAction(state))return{ok:false,reason:'no-actions'};const deck=deckOf(state);deck.rezzedPrograms.push(programId);deck.programUseRound[programId]=can.round;const program=NET_PROGRAMS[programId];if(program.rez)deck.programRez[programId]=Number(deck.programRez[programId]??program.rez);return{ok:true,programId,program,round:can.round,spentNetAction:Boolean(spendAction)}}
+export function activateProgram(state,programId,{spendAction=true}={}){if(NET_PROGRAMS[programId]?.class==='attacker')return{ok:false,reason:'attacker-requires-target'};const can=canActivateProgram(state,programId);if(!can.ok)return can;if(spendAction&&!spendNetAction(state))return{ok:false,reason:'no-actions'};const deck=deckOf(state);deck.rezzedPrograms.push(programId);deck.programUseRound[programId]=can.round;const program=NET_PROGRAMS[programId];if(program.rez)deck.programRez[programId]=Number(deck.programRez[programId]??program.rez)>0?Number(deck.programRez[programId]??program.rez):program.rez;return{ok:true,programId,program,round:can.round,spentNetAction:Boolean(spendAction)}}
 export function deactivateProgram(state,programId,{spendAction=true}={}){const deck=deckOf(state||{});if(!deck.rezzedPrograms.includes(programId))return{ok:false,reason:'program-not-rezzed'};if(spendAction&&!spendNetAction(state))return{ok:false,reason:'no-actions'};deck.rezzedPrograms=deck.rezzedPrograms.filter(id=>id!==programId);return{ok:true,programId,spentNetAction:Boolean(spendAction)}}
 export function resetProgramForNetrun(state){const deck=deckOf(state||{});deck.oncePerNetrunUsed={};deck.programUseRound={};deck.rezzedPrograms=[];return deck}
 function targetNetStatus(character){return character?netStatus(character):{temporary:[],burning:false}}
 function targetBrainDamage({character,state,damage,source}){if(!character)return{beforeHp:null,afterHp:null,brainDamage:damage};const status=targetNetStatus(character),deck=state?deckOf(state):null,defs=deck?.rezzedPrograms||[];let remaining=Math.max(0,Number(damage)||0),blockedBy=null;
- if(defs.includes('shield')&&remaining>0){remaining=0;blockedBy='shield';deck.rezzedPrograms=defs.filter(x=>x!=='shield');deck.programRez.shield=0}
- else if(defs.includes('armor')&&remaining>0){remaining=Math.max(0,remaining-4);blockedBy='armor'}
+ if(defs.includes('shield')&&deck.programs.includes('shield')&&remaining>0){remaining=0;blockedBy='shield';deck.rezzedPrograms=defs.filter(x=>x!=='shield');deck.programRez.shield=0}
+ else if(defs.includes('armor')&&deck.programs.includes('armor')&&remaining>0){remaining=Math.max(0,remaining-4);blockedBy='armor'}
  const beforeHp=runnerHp(character),afterHp=setRunnerHp(character,beforeHp-remaining);status.lastBrainDamage={source,raw:Number(damage)||0,applied:remaining};return{beforeHp,afterHp,brainDamage:remaining,rawBrainDamage:Number(damage)||0,blockedBy}}
 function resolveProgramAttackRoll({interfaceRank,program,targetDefense=0,targetInterface=0,targetKind,rng=Math.random}){const attackRoll=rollD10Critical(rng),defenseRoll=rollD10Critical(rng),attack=Number(interfaceRank||0)+Number(program?.atk||0)+attackRoll.total,defense=Number(targetKind==='person'?targetInterface:targetDefense)+defenseRoll.total;return{attackRoll,defenseRoll,attack,defense,hit:attack>defense}}
 export function resolveAttackProgram({state,character=null,interfaceRank=0,programId,targetKind='person',target=null,targetCharacter=null,targetState=null,targetInterface=0,rng=Math.random}={}){
@@ -183,7 +186,7 @@ export function encounterBlackIce({interfaceRank,speedBonus=0,iceId,rng=Math.ran
 export function blackIceAttack({interfaceRank,iceId,programDefense=null,rng=Math.random}={}){const ice=BLACK_ICE[iceId];if(!ice)return{ok:false,reason:'unknown-black-ice'};const attackRoll=rollD10Critical(rng),defenseRoll=rollD10Critical(rng),attack=ice.atk+attackRoll.total,defense=(ice.target==='program'?Number(programDefense||0):Number(interfaceRank||0))+defenseRoll.total;return{ok:true,iceId,hit:attack>defense,attack,defense,effect:ice.effect,attackRoll,defenseRoll,ice}}
 function resetAfterJackOut(state){
  state.jackedIn=false;state.currentFloor=0;state.actionsUsed=0;state.actionsMax=0;state.activeBlackIce=[];
- state.cloak=null;delete state.virusDraft;delete state.safeJackOutLockedUntilTurn;delete state.depthLockedUntilTurn;
+ state.cloak=null;delete state.virusDraft;delete state.safeJackOutLockedUntilTurn;delete state.depthLockedUntilTurn;delete state.lastSlideTurn;delete state.slidePenalty;delete state.nextNetActionPenalty;
  state.floors?.forEach((f,i)=>{f.revealed=i===0;if(f.type==='password')f.passed=false;if(f.type==='blackIce'){
    for(const ice of (Array.isArray(f.iceInstances)&&f.iceInstances.length?f.iceInstances:[f])){
       ice.active=false;ice.encountered=false;ice.slid=false;ice.stealthBypassed=false;delete ice.lastAttackTurn;
@@ -218,8 +221,8 @@ function netStatus(character){character.campaignState=character.campaignState||{
 function randomIndex(length,rng){return length>0?Math.min(length-1,Math.floor(rng()*length)):-1}
 export function applyBlackIceEffect({character,state,iceId,rng=Math.random,safeUnsafeJackOut=false}={}){
  const ice=BLACK_ICE[iceId];if(!ice||!character||!state)return{ok:false,reason:'invalid-black-ice-effect'};const status=netStatus(character),beforeHp=runnerHp(character),out={ok:true,iceId,effect:ice.effect,beforeHp,brainDamage:0};
- const brain=(count)=>{const roll=nd6(count,rng);out.damageRoll=roll;out.brainDamage=roll.total;out.afterHp=setRunnerHp(character,beforeHp-roll.total)};
- if(ice.effect==='destroy_random_program'){const deck=state.cyberdeck||{},installed=deck.programs||[];const i=randomIndex(installed.length,rng);if(i>=0){out.destroyedProgram=installed[i];installed.splice(i,1)} }
+ const brain=(count)=>{const roll=nd6(count,rng);out.damageRoll=roll;Object.assign(out,targetBrainDamage({character,state,damage:roll.total,source:iceId}))};
+ if(ice.effect==='destroy_random_program'){const deck=state.cyberdeck||{},installed=deck.programs||[];const i=randomIndex(installed.length,rng);if(i>=0){out.destroyedProgram=installed[i];installed.splice(i,1);if(!installed.includes(out.destroyedProgram)){deck.rezzedPrograms=(deck.rezzedPrograms||[]).filter(id=>id!==out.destroyedProgram);if(deck.programRez)delete deck.programRez[out.destroyedProgram]}} }
  else if(ice.effect==='brain_3d6_unsafe_jackout'){brain(3);if(safeUnsafeJackOut){out.safeJackOutInstead=true;out.jackOut=safeJackOut(state,{source:'sixgun'})}else{out.unsafeJackOut=true;out.jackOut=unsafeJackOut(state)}}
  else if(ice.effect==='brain_2d6_fire'){brain(2);status.burning=true;out.burning=true}
  else if(ice.effect==='brain_3d6_lock'){brain(3);state.safeJackOutLockedUntilTurn=(state.turn||1)+1;state.depthLockedUntilTurn=(state.turn||1)+1}
@@ -231,7 +234,7 @@ export function applyBlackIceEffect({character,state,iceId,rng=Math.random,safeU
  else if(ice.effect.startsWith('program_')){const deck=state.cyberdeck||{},rezzed=deck.rezzedPrograms||[];if(rezzed.length){const id=rezzed[randomIndex(rezzed.length,rng)],program=NET_PROGRAMS[id],dice=ice.effect.includes('6d6')?6:4,roll=nd6(dice,rng);deck.programRez=deck.programRez||{};const before=Number(deck.programRez[id]??program?.rez??7),after=before-roll.total;out.programTarget=id;out.programDamage=roll.total;out.programRezAfter=Math.max(0,after);if(after<=0){deck.rezzedPrograms=rezzed.filter(x=>x!==id);deck.programs=(deck.programs||[]).filter(x=>x!==id);out.destroyedProgram=id}else deck.programRez[id]=after}}
  if(out.afterHp==null)out.afterHp=runnerHp(character);return out;
 }
-export function encounterCurrentBlackIce({state,character,interfaceRank,rng=Math.random,speedBonus=0,safeUnsafeJackOut=false}={}){const f=state?.floors?.[state.currentFloor],ice=currentIceInstance(f);if(!f||f.type!=='blackIce'||!ice||iceCleared(ice))return{ok:false,reason:'not-black-ice'};if(ice.encountered)return{ok:true,alreadyEncountered:true,iceId:ice.iceId};ice.encountered=true;ice.active=true;if(ice!==f)syncIceScalar(f);const programSpeedBonus=(state.cyberdeck?.rezzedPrograms||[]).includes('speedy_gonzalvez')?2:0,encounter=encounterBlackIce({interfaceRank,speedBonus:programSpeedBonus+Number(speedBonus||0),iceId:ice.iceId,rng});let effect=null;if(encounter.freeHit)effect=applyBlackIceEffect({character,state,iceId:ice.iceId,rng,safeUnsafeJackOut});return{ok:true,encounter,effect,freeHit:encounter.freeHit,iceId:ice.iceId,speedBonus:programSpeedBonus+Number(speedBonus||0)}}
+export function encounterCurrentBlackIce({state,character,interfaceRank,rng=Math.random,speedBonus=0,safeUnsafeJackOut=false}={}){const f=state?.floors?.[state.currentFloor],ice=currentIceInstance(f);if(!f||f.type!=='blackIce'||!ice||iceCleared(ice))return{ok:false,reason:'not-black-ice'};if(ice.encountered)return{ok:true,alreadyEncountered:true,iceId:ice.iceId};ice.encountered=true;ice.active=true;if(ice!==f)syncIceScalar(f);const programSpeedBonus=netBooster(state,'speedy_gonzalvez'),encounter=encounterBlackIce({interfaceRank,speedBonus:programSpeedBonus+Number(speedBonus||0),iceId:ice.iceId,rng});let effect=null;if(encounter.freeHit)effect=applyBlackIceEffect({character,state,iceId:ice.iceId,rng,safeUnsafeJackOut});return{ok:true,encounter,effect,freeHit:encounter.freeHit,iceId:ice.iceId,speedBonus:programSpeedBonus+Number(speedBonus||0)}}
 export function resolveCurrentBlackIceTurn({state,character,interfaceRank,rng=Math.random,safeUnsafeJackOut=false}={}){
  const f=state?.floors?.[state.currentFloor],ice=currentIceInstance(f);
  if(!f||f.type!=='blackIce'||!ice||iceCleared(ice)||!ice.active||!ice.encountered||state.jackedIn===false)return{ok:false,reason:'no-active-black-ice'};
