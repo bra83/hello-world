@@ -26,6 +26,21 @@ jobs:
         run: |
           set -euo pipefail
           python -m py_compile cyberpunk-red/r581/apply.py cyberpunk-red/r584/apply.py
+      - name: Compile exact native Role helper on JVM (no APK)
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/cpred-role-jvm
+          curl --fail --location --silent --show-error -o /tmp/cpred-role-jvm/json.jar https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          python - <<'PY'
+          from pathlib import Path
+          src=Path('cyberpunk-red/r581/native/BarbaraRuntime.kt').read_text()
+          marker='object CpredRoleAdvancement {'
+          assert src.count(marker)==1
+          Path('/tmp/cpred-role-jvm/RoleAdvancement.kt').write_text('import org.json.JSONObject\nimport org.json.JSONArray\n'+src[src.index(marker):])
+          PY
+          kotlinc -cp /tmp/cpred-role-jvm/json.jar /tmp/cpred-role-jvm/RoleAdvancement.kt cyberpunk-red/r581/tests/RoleAdvancementJvm.kt -include-runtime -d /tmp/cpred-role-jvm/check.jar
+          java -cp /tmp/cpred-role-jvm/check.jar:/tmp/cpred-role-jvm/json.jar RoleAdvancementJvmKt
       - name: Recover pinned R580 source and verify overlays without Gradle
         if: always()
         run: |
