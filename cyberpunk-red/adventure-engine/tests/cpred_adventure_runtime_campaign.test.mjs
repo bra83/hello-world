@@ -60,3 +60,33 @@ test('unqualified rule-result cannot advance an authored objective without host 
  assert.equal((await rt.processEvent({...event,ruleResult:{ok:true,resolved:true,passed:true}},{source:'host'})).length,1);
  assert.equal(rt.state.flags.rtr_broadcast_stopped,true);
 });
+
+
+test('concurrent one-shot event resolves a rule once and allows retry after blocked resolution',async()=>{
+ const m=get('tales_red_reaping_reaper');
+ let calls=0, release, shouldPass=false;
+ const rt=new AdventureRuntime(m,{rng,rulesAdapter:{resolve:async()=>{
+  calls++;
+  await new Promise(resolve=>{release=resolve});
+  return {ok:true,resolved:true,passed:shouldPass};
+ }}});
+ await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ const ev={id:'audit_concurrent',repeatPolicy:'ONCE',prerequisites:[],
+  ruleActions:[{id:'audit_rule',type:'SKILL_CHECK'}],
+  consequences:[{type:'SET_FLAG',target:'audit_concurrent_pass',value:true}]};
+ rt.matchingEvents=()=>[ev];
+ const first=rt.processEvent({type:'AUTHORED_EVENT',eventId:ev.id});
+ const duplicate=await rt.processEvent({type:'AUTHORED_EVENT',eventId:ev.id});
+ assert.equal(calls,1);assert.deepEqual(duplicate,[]);
+ release();
+ assert.equal((await first)[0].blockedByRules,true);
+ assert.equal(rt.state.triggeredEventIds.includes(ev.id),false);
+ shouldPass=true;
+ const retry=rt.processEvent({type:'AUTHORED_EVENT',eventId:ev.id});
+ assert.equal(calls,2);release();
+ assert.equal((await retry)[0].blockedByRules,false);
+ assert.equal(rt.state.flags.audit_concurrent_pass,true);
+ assert.equal(rt.state.triggeredEventIds.filter(id=>id===ev.id).length,1);
+ assert.deepEqual(await rt.processEvent({type:'AUTHORED_EVENT',eventId:ev.id}),[]);
+ assert.equal(calls,2);
+});
