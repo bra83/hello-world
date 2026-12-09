@@ -33,6 +33,25 @@ def apply(root):
             adapters.write_text(s, encoding='utf-8')
             print('Patched cyberpunk_host_adapters.js timeout to 5000ms')
             
+    # Campaign audit: copy only known, compatible packaged modules.
+    for name in ('character_rules.js', 'cpred_role_abilities.js'):
+        source = here.parent / 'adventure-engine' / 'adapter' / name
+        targets = list(app.rglob(name))
+        if len(targets) != 1:
+            raise RuntimeError(f'Expected exactly one packaged {name}, found {len(targets)}')
+        target = targets[0]
+        original = target.read_text(encoding='utf-8')
+        updated = source.read_text(encoding='utf-8')
+        import re
+        exports = lambda text: set(re.findall(r'export\s+(?:async\s+)?(?:function|const|class|let)\s+(\w+)', text))
+        if not exports(original).issubset(exports(updated)):
+            raise RuntimeError(f'Packaged {name} has exports missing in reviewed adapter: {exports(original)-exports(updated)}')
+        for dependency in re.findall(r"from\s+['\"](\./[^'\"]+)['\"]", updated):
+            if not (target.parent / dependency).is_file():
+                raise RuntimeError(f'Unresolved packaged dependency {dependency} in {name}')
+        target.write_text(updated, encoding='utf-8')
+        print(f'Campaign audited adapter copied: {target.relative_to(app)}')
+
     # 3. Update index.html build version
     idx = app / 'index.html'
     if idx.exists():

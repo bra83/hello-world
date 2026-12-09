@@ -197,16 +197,19 @@ export function createCharacter({method='complete',role='solo',rng=Math.random,n
   return char;
 }
 
-export function validateCharacter(char){
+export function validateCharacter(char,{campaign=false}={}){
   const errors=[];
   if(char?.systemId!==SYSTEM_ID) errors.push('systemId incompatível');
   if(!ROLE_STAT_TEMPLATES[char?.role]) errors.push('Função inválida');
   if(!['streetrat','edgerunner','complete'].includes(char?.method)) errors.push('Método inválido');
-  if(char?.roleAbilityRank!==4) errors.push('A Habilidade da Função deve começar em Grau 4.');
+  if(campaign ? (!Number.isInteger(char?.roleAbilityRank)||char.roleAbilityRank<1||char.roleAbilityRank>10) : char?.roleAbilityRank!==4) errors.push(campaign?'Graduação de Função inválida.':'A Habilidade da Função deve começar em Grau 4.');
   for(const k of STATS){ const v=char?.stats?.[k]; if(!Number.isInteger(v)||v<2||v>8) errors.push(`${k} deve estar entre 2 e 8.`); }
-  if(char?.method==='complete' && STATS.reduce((s,k)=>s+(char?.stats?.[k]||0),0)!==62) errors.push('Pacote Completo inicial deve usar 62 pontos de STAT.');
+  if(!campaign && char?.method==='complete' && STATS.reduce((s,k)=>s+(char?.stats?.[k]||0),0)!==62) errors.push('Pacote Completo inicial deve usar 62 pontos de STAT.');
   const mainSkills=Object.fromEntries(Object.entries(char?.skills||{}).filter(([id])=>MASTER_SKILLS[id]));
-  if(char?.method==='streetrat'){
+  if(campaign){
+    for(const [id,v] of Object.entries(char?.skills||{})) if(!Number.isInteger(v)||v<0||v>10) errors.push(`Graduação de perícia inválida: ${id}.`);
+    for(const id of BASIC_SKILLS) if((mainSkills[id]||0)<2) errors.push(`${MASTER_SKILLS[id][0]} abaixo do mínimo.`);
+  } else if(char?.method==='streetrat'){
     const expected=STREETRAT_SKILLS[char.role]||{}; for(const [id,v] of Object.entries(expected)) if(mainSkills[id]!==v) errors.push(`Streetrat: ${MASTER_SKILLS[id]?.[0]||id} deveria ser ${v}.`);
   } else {
     for(const id of BASIC_SKILLS) if((mainSkills[id]||0)<2) errors.push(`${MASTER_SKILLS[id][0]} deve começar em pelo menos 2.`);
@@ -220,7 +223,7 @@ export function validateCharacter(char){
   if(!Number.isInteger(char?.reputation?.level)||char.reputation.level<0||char.reputation.level>10) errors.push('Reputation deve ficar entre 0 e 10.');
   const roleHistory=Array.isArray(char?.roleHistory)?char.roleHistory:[];const activeRoles=roleHistory.filter(x=>x?.active);if(activeRoles.length!==1) errors.push('Histórico de Funções deve ter exatamente uma Função ativa.');else if(activeRoles[0].role!==char.role||Number(activeRoles[0].rank)!==Number(char.roleAbilityRank)) errors.push('Função/Grau ativos divergem do histórico de Funções.');
   if(!char?.lifepath?.culturalLanguage) errors.push('Idioma cultural ausente.');
-  const cultural=Object.entries(char?.skills||{}).find(([id])=>id.startsWith('language_cultural_')); if(!cultural||cultural[1]!==4) errors.push('Idioma cultural deve começar em Grau 4 sem custo do pool.');
+  const cultural=Object.entries(char?.skills||{}).find(([id])=>id.startsWith('language_cultural_')); if(!cultural||(campaign?cultural[1]<4||cultural[1]>10:cultural[1]!==4)) errors.push('Idioma cultural inválido.');
   return {ok:errors.length===0,errors,summary:{statTotal:STATS.reduce((s,k)=>s+(char?.stats?.[k]||0),0),skillCost:skillCost(mainSkills),hp:d.maxHp,humanity:d.maxHumanity}};
 }
 
@@ -266,7 +269,7 @@ export function migrateCharacter(input){
 }
 
 export function toExportObject(char){
-  const v=validateCharacter(char); if(!v.ok) throw new Error(`Ficha inválida: ${v.errors.join(' | ')}`);
+  const v=validateCharacter(char,{campaign:true}); if(!v.ok) throw new Error(`Ficha inválida: ${v.errors.join(' | ')}`);
   return {exportFormat:'barbara-character-json',exportVersion:1,systemId:SYSTEM_ID,adapterVersion:ADAPTER_VERSION,schemaVersion:SCHEMA_VERSION,exportedAt:new Date().toISOString(),character:char};
 }
 export function serializeCharacter(char){ return JSON.stringify(toExportObject(char),null,2); }
@@ -276,7 +279,28 @@ export function deserializeCharacter(text){
   if(obj.systemId&&obj.systemId!==SYSTEM_ID) throw new Error('JSON pertence a outro sistema.');
   if(Number(obj.schemaVersion||0)>SCHEMA_VERSION) throw new Error(`Schema futuro incompatível: ${obj.schemaVersion}.`);
   const migrated=migrateCharacter(obj.character);
-  const v=validateCharacter(migrated); if(!v.ok) throw new Error(`Ficha importada inválida após migração: ${v.errors.join(' | ')}`); return migrated;
+  const v=validateCharacter(migrated,{campaign:true}); if(!v.ok) throw new Error(`Ficha importada inválida após migração: ${v.errors.join(' | ')}`); return migrated;
 }
 export function getSkillLabel(id){ return MASTER_SKILLS[id]?.[0] || id.replace(/^language_cultural_/,'Idioma cultural: ').replaceAll('_',' '); }
 export function getRoleLabel(id){ return ROLES.find(r=>r.id===id)?.label||id; }
+
+// Core p.411: buy one level per transaction; no IP awards here.
+export function skillImprovementQuote(character,skillId){
+ const id=String(skillId||''),spec=Object.hasOwn(MASTER_SKILLS,id)?MASTER_SKILLS[id]:null;
+ const cultural=/^language_cultural_[a-z0-9_]+$/.test(id)&&Object.hasOwn(character?.skills||{},id);
+ if(!spec&&!cultural)return{ok:false,reason:'unknown-skill'};
+ const rank=character?.skills?.[id]??0,ip=character?.improvementPoints;
+ if(!Number.isInteger(rank)||rank<0||rank>10||!Number.isInteger(ip)||ip<0)return{ok:false,reason:'invalid-progression-state'};
+ if(rank===10)return{ok:false,reason:'rank-cap'};
+ const nextRank=rank+1,cost=nextRank*20*(spec?.[2]??1);
+ return{ok:true,skillId:id,rank,nextRank,cost,affordable:ip>=cost};
+}
+export function improveSkill(character,skillId){
+ const q=skillImprovementQuote(character,skillId);
+ if(!q.ok)return q;
+ if(!q.affordable)return{ok:false,reason:'insufficient-ip',cost:q.cost};
+ const next=structuredClone(character);
+ next.skills={...next.skills,[q.skillId]:q.nextRank};
+ next.improvementPoints-=q.cost;
+ return{...q,character:next,ipAfter:next.improvementPoints};
+}

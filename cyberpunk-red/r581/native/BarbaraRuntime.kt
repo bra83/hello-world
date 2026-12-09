@@ -3647,6 +3647,43 @@ class BarbaraRuntime(private val context: Context) {
                 return res
             }
 
+            "IMPROVE_SKILL" -> {
+                val deny = { reason: String -> JSONObject().put("ok", false).put("resolved", false)
+                    .put("blocked", true).put("reason", reason) }
+                val key = action.optString("idempotencyKey", action.optString("id")).trim()
+                if (key.isBlank()) return deny("IP_TRANSACTION_REQUIRED")
+                val requested = action.optString("skillId", action.optString("skill")).trim()
+                val spec = CpredAdventureSkills.find(requested)
+                val cultural = Regex("""^language_cultural_[a-z0-9_]+$""").matches(requested) && skills.has(requested)
+                if ((spec == null && !cultural) || spec?.key == "medical_tech") return deny("UNKNOWN_IMPROVABLE_SKILL")
+                val skillId = spec?.key ?: requested
+                val campaign = campaignStateOf(c)
+                val ledger = campaign.optJSONObject("ipReceiptsV1") ?: JSONObject().also { campaign.put("ipReceiptsV1", it) }
+                val prior = ledger.optJSONObject(key)
+                if (prior != null) {
+                    if (prior.optString("skillId") != skillId) return deny("IP_TRANSACTION_CONFLICT")
+                    return JSONObject(prior.toString()).put("replayed", true)
+                }
+                val rank = if (skills.has(skillId)) skills.optInt(skillId, -1) else skillRank(skillId)
+                val ip = c.optInt("improvementPoints", -1)
+                if (rank !in 0..10 || ip < 0) return deny("INVALID_PROGRESSION_STATE")
+                if (rank == 10) return deny("SKILL_RANK_CAP")
+                val nextRank = rank + 1
+                val cost = nextRank * (if (skillId in setOf("pilot_air", "martial", "autofire", "heavy_weapons", "demolitions", "electronics", "paramedic")) 40 else 20)
+                if (ip < cost) return deny("INSUFFICIENT_IP")
+                skills.put(skillId, nextRank)
+                c.put("improvementPoints", ip - cost)
+                val receipt = JSONObject().put("ok", true).put("resolved", true).put("blocked", false)
+                    .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
+                    .put("skillId", skillId).put("rankBefore", rank).put("rankAfter", nextRank)
+                    .put("ipSpent", cost).put("ipAfter", ip - cost).put("passed", true).put("persisted", true)
+                    .put("outcome", "SKILL_IMPROVED")
+                ledger.put(key, receipt)
+                c.put("stateVersion", c.optLong("stateVersion", 0L) + 1L)
+                runBlocking(Dispatchers.IO) { characters.upsert(CyberpunkCharacterEntity(charId, c.toString(), System.currentTimeMillis())) }
+                return receipt
+            }
+
             "REST" -> {
                 val denyRest = { reason: String -> JSONObject().put("ok", false).put("resolved", false)
                     .put("blocked", true).put("reason", reason) }
