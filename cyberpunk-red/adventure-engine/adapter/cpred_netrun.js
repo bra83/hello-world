@@ -4,8 +4,8 @@ import {rollD10Critical,d} from './cpred_combat.js';
 
 export const NETRUN_RULE_SOURCE='Cyberpunk RED Core Rulebook v1.25 pp.197-204; Errata v1.25 p.3';
 export function netActionsForInterface(rank){
-  rank=Number(rank)||0;
-  if(rank<1)return 0;
+  rank=Number(rank);
+  if(!Number.isInteger(rank)||rank<1||rank>10)return 0;
   if(rank<=3)return 2;
   if(rank<=6)return 3;
   if(rank<=9)return 4;
@@ -70,8 +70,8 @@ export function setSourceArchitectureFloor(state,nodeIndex=0){if(!state?.sourceB
 export function markCurrentBlackIceStealthBypassed(state,iceId){const f=state?.floors?.[state.currentFloor];if(!f||f.type!=='blackIce')return{ok:false,reason:'not-black-ice'};const x=Array.isArray(f.iceInstances)?f.iceInstances.find(v=>v.iceId===iceId&&!iceCleared(v)):null;if(x)x.stealthBypassed=true;else if(!f.iceInstances)f.stealthBypassed=true;syncIceScalar(f);return{ok:true,state,allBypassed:sourceIceFloorCleared(f)}}
 export function clearBlackIceStealthBypass(state){for(const f of state?.floors||[]){if(f.type!=='blackIce')continue;f.stealthBypassed=false;for(const x of f.iceInstances||[])x.stealthBypassed=false;syncIceScalar(f)}return state}
 
-export function startNetTurn(state,interfaceRank){state.actionsUsed=0;const penalty=Math.max(0,Math.trunc(Number(state.nextNetActionPenalty)||0));state.actionsMax=Math.max(2,netActionsForInterface(interfaceRank)-penalty);state.nextNetActionPenalty=0;state.turn=(state.turn||0)+1;return state}
-export function spendNetAction(state){const max=state.actionsMax??0;if((state.actionsUsed||0)>=max)return false;state.actionsUsed=(state.actionsUsed||0)+1;return true}
+export function startNetTurn(state,interfaceRank){state.actionsUsed=0;const penalty=Math.max(0,Math.trunc(Number(state.nextNetActionPenalty)||0));state.actionsMax=netActionsForInterface(interfaceRank)===0?0:Math.max(2,netActionsForInterface(interfaceRank)-penalty);state.nextNetActionPenalty=0;state.turn=(state.turn||0)+1;return state}
+export function spendNetAction(state){const max=state?.actionsMax??0,used=state?.actionsUsed??0;if(!Number.isInteger(max)||max<1||!Number.isInteger(used)||used<0||used>=max)return false;state.actionsUsed=used+1;return true}
 export function pathfinder(state,interfaceRank,rng=Math.random){
   if(!spendNetAction(state))return {ok:false,reason:'no-actions'};
   const roll=rollD10Critical(rng),check=Number(interfaceRank||0)+roll.total;let revealed=0;
@@ -106,7 +106,22 @@ export function zapCurrent(state,interfaceRank,rng=Math.random){
 }
 export function scanner(state,interfaceRank,dv=6,rng=Math.random){const check=interfaceCheck(interfaceRank,dv,rng);state.accessPointScanned=check.success;return{ok:true,...check,found:check.success,meatAction:true}}
 export function slideCurrent(state,interfaceRank,rng=Math.random){const f=state.floors[state.currentFloor],ice=currentIceInstance(f);if(!f||f.type!=='blackIce'||!ice||ice.rez<=0)return{ok:false,reason:'not-black-ice'};if(!spendNetAction(state))return{ok:false,reason:'no-actions'};const attackRoll=rollD10Critical(rng),defenseRoll=rollD10Critical(rng),attack=Number(interfaceRank||0)+attackRoll.total,defense=Number(ice.perception??ice.defense??0)+defenseRoll.total,success=attack>defense;let progress={advancedFloor:false,nextIceId:null};if(success){ice.slid=true;if(ice===f)f.slid=true;progress=advanceAfterIce(state,f)}return{ok:true,success,attack,defense,attackRoll,defenseRoll,iceId:ice.iceId||f.iceId,...progress}}
-export function installVirus(state,interfaceRank,{dv,requiredActions,effect},rng=Math.random){const f=state.floors[state.currentFloor];if(!f||f.type!=='root')return{ok:false,reason:'not-root'};const required=Math.max(1,Math.min(10,Math.floor(Number(requiredActions)||1))),targetDv=Math.max(6,Math.min(30,Math.floor(Number(dv)||6)));if(!spendNetAction(state))return{ok:false,reason:'no-actions'};state.virusDraft=state.virusDraft||{effect:String(effect||'alteração definida pelo Mestre'),dv:targetDv,requiredActions:required,spent:0};const draft=state.virusDraft;if(draft.dv!==targetDv||draft.requiredActions!==required||draft.effect!==String(effect||'alteração definida pelo Mestre'))return{ok:false,reason:'virus-draft-mismatch'};draft.spent++;if(draft.spent<draft.requiredActions)return{ok:true,complete:false,spent:draft.spent,requiredActions:draft.requiredActions};const check=interfaceCheck(interfaceRank,draft.dv,rng);if(check.success){state.viruses=state.viruses||[];state.viruses.push({effect:draft.effect,dv:draft.dv,installedAtTurn:state.turn||1});delete state.virusDraft}return{ok:true,complete:true,...check,effect:draft.effect}}
+export function installVirus(state,interfaceRank,{dv,requiredActions,effect}={},rng=Math.random){
+ const f=state?.floors?.[state.currentFloor];
+ if(!f||f.type!=='root')return{ok:false,reason:'not-root'};
+ const required=Number(requiredActions),targetDv=Number(dv),description=typeof effect==='string'?effect.trim():'';
+ if(!netActionsForInterface(interfaceRank)||!Number.isInteger(required)||required<1||required>10||!Number.isInteger(targetDv)||targetDv<6||targetDv>30||!description)return{ok:false,reason:'invalid-virus-parameters'};
+ const previous=state.virusDraft;
+ if(previous&&(previous.dv!==targetDv||previous.requiredActions!==required||previous.effect!==description))return{ok:false,reason:'virus-draft-mismatch'};
+ if(previous&&(!Number.isInteger(previous.spent)||previous.spent<0))return{ok:false,reason:'invalid-virus-draft'};
+ if(!spendNetAction(state))return{ok:false,reason:'no-actions'};
+ const draft=state.virusDraft=previous||{effect:description,dv:targetDv,requiredActions:required,spent:0};
+ draft.spent=Math.min(required,draft.spent+1);
+ if(draft.spent<required)return{ok:true,complete:false,spent:draft.spent,requiredActions:required};
+ const check=interfaceCheck(interfaceRank,draft.dv,rng);
+ if(check.success){state.viruses=state.viruses||[];state.viruses.push({effect:draft.effect,dv:draft.dv,installedAtTurn:state.turn||1});delete state.virusDraft}
+ return{ok:true,complete:true,...check,effect:draft.effect};
+}
 export function advanceFloor(state){
   const f=state.floors[state.currentFloor];if(!f)return false;
   if(f.type==='password'&&!f.passed)return false;if(f.type==='blackIce'&&!sourceIceFloorCleared(f))return false;
@@ -173,7 +188,7 @@ export function unsafeJackOut(state){const active=(state?.activeBlackIce||[]).fi
 
 function nd6(count,rng=Math.random){const rolls=Array.from({length:count},()=>d(6,rng));return{rolls,total:rolls.reduce((a,b)=>a+b,0)}}
 function runnerHp(character){return Number(character?.combatState?.player?.hp??character?.derived?.hp??character?.derived?.maxHp??0)}
-function setRunnerHp(character,value){const hp=Number(value);character.combatState=character.combatState||{};if(character.combatState.player)character.combatState.player.hp=hp;character.derived=character.derived||{};character.derived.hp=hp;return hp}
+function setRunnerHp(character,value){const hp=Number(value);character.combatState=character.combatState||{};if(character.combatState.player)character.combatState.player.hp=hp;character.derived=character.derived||{};character.derived.hp=hp;character.hp=hp;return hp}
 function nowSeconds(character){return Math.max(0,Number(character?.campaignState?.worldClock?.elapsedSeconds||0))}
 function netStatus(character){character.campaignState=character.campaignState||{};character.campaignState.netStatus=character.campaignState.netStatus||{temporary:[],burning:false};return character.campaignState.netStatus}
 function randomIndex(length,rng){return length>0?Math.min(length-1,Math.floor(rng()*length)):-1}

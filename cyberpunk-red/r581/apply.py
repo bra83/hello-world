@@ -34,7 +34,7 @@ def apply(root):
             print('Patched cyberpunk_host_adapters.js timeout to 5000ms')
             
     # Campaign audit: copy only known, compatible packaged modules.
-    for name in ('character_rules.js', 'cpred_role_abilities.js'):
+    for name in ('character_rules.js', 'cpred_role_abilities.js', 'cpred_netrun.js'):
         source = here.parent / 'adventure-engine' / 'adapter' / name
         targets = list(app.rglob(name))
         if len(targets) != 1:
