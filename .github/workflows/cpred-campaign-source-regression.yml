@@ -31,7 +31,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/cpred-role-jvm
-          curl --fail --location --silent --show-error -o /tmp/cpred-role-jvm/json.jar https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          for mirror in https://repo.maven.apache.org/maven2 https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+            if curl --fail --location --silent --show-error --connect-timeout 10 --max-time 30 -o /tmp/cpred-role-jvm/json.jar "$mirror/org/json/json/20240303/json-20240303.jar"; then break; fi
+          done
+          test -s /tmp/cpred-role-jvm/json.jar
+          jar tf /tmp/cpred-role-jvm/json.jar | grep -q 'org/json/JSONObject.class'
           python - <<'PY'
           from pathlib import Path
           src=Path('cyberpunk-red/r581/native/BarbaraRuntime.kt').read_text()
