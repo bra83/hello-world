@@ -17,3 +17,30 @@ test('Virus rejects invalid and conflicting drafts without consuming actions; re
  const resumed=JSON.parse(before);assert.equal(installVirus(resumed,4,req,()=>0.5).success,true);
  assert.equal(resumed.actionsUsed,2);assert.equal(resumed.viruses.length,1);assert.equal(resumed.virusDraft,undefined);
 });
+
+import {zapCurrent,slideCurrent,safeJackOut,unsafeJackOut,resolveCurrentBlackIceTurn} from '../adapter/cpred_netrun.mjs';
+const ice=(id='wisp',rez=1)=>({id,iceId:'wisp',rez,maxRez:15,defense:2,perception:4,active:true,encountered:true,slid:false});
+test('multiple ICE on a floor cannot skip the next surviving instance',()=>{
+ const f={type:'blackIce',iceInstances:[ice('a'),ice('b'),ice('c')],activeIceIndex:0};
+ const s={jackedIn:true,currentFloor:0,floors:[f,{type:'root'}],actionsMax:5,actionsUsed:0};
+ const seq=[0.8,0.2,0.5];const out=zapCurrent(s,10,()=>seq.shift()??0.5);
+ assert.equal(out.hit,true);assert.equal(f.iceInstances[0].rez,0);assert.equal(f.activeIceIndex,1);assert.equal(s.currentFloor,0);assert.equal(f.iceInstances[2].rez,1);
+ const seq2=[0.8,0.2];assert.equal(slideCurrent(s,10,()=>seq2.shift()??0.5).success,true);assert.equal(f.activeIceIndex,2);assert.equal(s.currentFloor,0);
+});
+test('jackout honors lock, clears transient state and retains installed program',()=>{
+ const s={jackedIn:true,turn:1,safeJackOutLockedUntilTurn:2,currentFloor:0,actionsMax:2,actionsUsed:1,floors:[{type:'blackIce',iceInstances:[ice()],activeIceIndex:0}],cyberdeck:{programs:['shield'],rezzedPrograms:['shield']},virusDraft:{spent:1}};
+ const before=JSON.stringify(s);assert.equal(safeJackOut(s).reason,'jackout-locked');assert.equal(JSON.stringify(s),before);
+ s.turn=2;assert.equal(safeJackOut(s).ok,true);assert.equal(s.jackedIn,false);assert.equal(s.actionsMax,0);assert.equal(s.virusDraft,undefined);assert.deepEqual(s.cyberdeck.programs,['shield']);assert.deepEqual(s.cyberdeck.rezzedPrograms,[]);assert.equal(s.floors[0].iceInstances[0].encountered,false);
+});
+test('unsafe jackout detects active floor ICE even without a legacy list',()=>{
+ const s={jackedIn:true,floors:[{type:'blackIce',iceInstances:[ice('a'),{...ice('b'),slid:true},ice('c',0)]}],currentFloor:0};
+ assert.equal(unsafeJackOut(s).count,1);assert.equal(s.jackedIn,false);assert.equal(s.activeBlackIce.length,0);
+});
+test('ICE cannot attack twice in the same persisted turn or after disconnect',()=>{
+ const f={type:'blackIce',...ice('wisp',15)};
+ let s={jackedIn:true,currentFloor:0,floors:[f],turn:1};const c={derived:{hp:35},campaignState:{}};
+ const args={state:s,character:c,interfaceRank:1,rng:()=>0.5};
+ assert.equal(resolveCurrentBlackIceTurn(args).ok,true);const hp=c.derived.hp;
+ s=JSON.parse(JSON.stringify(s));assert.equal(resolveCurrentBlackIceTurn({...args,state:s}).reason,'black-ice-turn-already-resolved');assert.equal(c.derived.hp,hp);
+ s.jackedIn=false;assert.equal(resolveCurrentBlackIceTurn({...args,state:s}).ok,false);
+});
