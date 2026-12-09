@@ -250,6 +250,13 @@ class MediaDiceSpeechTest {
   assertEquals(5, CpredAdventureDamageMath.hpLoss(0, 5, true))
   assertEquals("Dismembered Hand", CpredAdventureDamageMath.injury("body", 3).first)
   assertEquals("Brain Injury", CpredAdventureDamageMath.injury("head", 3).first)
+  assertEquals("REF", CpredAdventureSkills.find("Condução Terrestre")?.stat)
+  assertEquals("drive_land", CpredAdventureSkills.find("Drive Land Vehicle")?.key)
+  assertEquals("WILL", CpredAdventureSkills.find("Resist Torture/Drugs")?.stat)
+  assertEquals("electronics", CpredAdventureSkills.find("Eletrônica/Segurança")?.key)
+  assertEquals("shoulder", CpredAdventureSkills.find("Shoulder Arms")?.key)
+  assertEquals("TECH", CpredAdventureSkills.find("Medical Tech")?.stat)
+  assertEquals(null, CpredAdventureSkills.find("fabricated ability"))
   val id = "cpred_r583_guards"
   val db = androidx.room.Room.databaseBuilder(ctx, CyberpunkCharacterDatabase::class.java,
     "cyberpunk-red-adapter.sqlite3").allowMainThreadQueries().build()
@@ -283,6 +290,12 @@ class MediaDiceSpeechTest {
      .put("id", "dice-r583-bad").put("formula", "not-a-dice-formula"))
    assertFalse("Invalid expression cannot fallback to d10", invalidDice.optBoolean("ok"))
 
+   val skill = act(JSONObject().put("type", "SKILL_CHECK").put("skill", "Percepção").put("dv", 13))
+   assertTrue(skill.optBoolean("ok"))
+   assertEquals("INT", skill.getString("stat"))
+   assertEquals(4, skill.getInt("skillVal"))
+   val inventedSkill = act(JSONObject().put("type", "SKILL_CHECK").put("skill", "fabricated ability").put("dv", 13))
+   assertFalse(inventedSkill.optBoolean("ok"))
    val initialNet = act(JSONObject().put("type", "NETRUN").put("operation", "JACK_IN")
      .put("architectureId", "ssp_net_arch_01").put("netTurnId", "net-t1")
      .put("idempotencyKey", "net-in-1"))

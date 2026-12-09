@@ -973,8 +973,9 @@ class BarbaraRuntime(private val context: Context) {
     private fun validateNetrunTransition(previous: JSONObject, next: JSONObject, action: String, evidence: JSONObject) {
         val allowed = setOf("net_new_turn", "net_jack", "net_scanner", "net_pathfinder", "net_backdoor", "net_eye_dee", "net_control", "net_zap", "net_slide", "net_cloak", "net_virus", "net_advance", "net_sixgun_extra_action")
         require(action in allowed) { "NET Action não suportada" }
-        require(previous.optString("role") == "netrunner" && next.optString("role") == "netrunner") { "Interface exige Netrunner" }
-        require(next.optInt("roleAbilityRank", 0) > 0) { "Grau de Interface inválido" }
+        require(previous.optString("role").equals("netrunner", true) && next.optString("role").equals("netrunner", true)) { "Interface exige Netrunner" }
+        val rank = previous.optInt("roleAbilityRank", 0)
+        require(rank in 1..10 && next.optInt("roleAbilityRank", 0) == rank) { "Grau de Interface inválido" }
         val key = evidence.getString("architectureKey")
         val before = netArchitecture(previous, key)
         val after = netArchitecture(next, key)
@@ -984,7 +985,8 @@ class BarbaraRuntime(private val context: Context) {
         val actionsMax = after.optInt("actionsMax", 0)
         val sixgunActive = streetDrugActive(next, "sixgun")
         val sixgunBoostedThisTurn = sixgunActive && after.optInt("sixgunExtraActionTurn", -1) == after.optInt("turn", -2)
-        require(actionsAfter >= 0 && actionsAfter <= actionsMax && actionsMax in 2..(if (sixgunBoostedThisTurn) 6 else 5)) { "Orçamento de NET Actions inválido" }
+        val baseBudget = when (rank) { in 1..3 -> 2; in 4..6 -> 3; in 7..9 -> 4; else -> 5 }
+        require(actionsAfter >= 0 && actionsAfter <= actionsMax && actionsMax in 2..(baseBudget + if (sixgunBoostedThisTurn) 1 else 0)) { "Orçamento de NET Actions inválido" }
         if (action == "net_new_turn") {
             require(actionsAfter == 0 && evidence.getInt("turnAfter") > evidence.getInt("turnBefore")) { "Novo turno NET inválido" }
         } else if (action == "net_advance" || action == "net_scanner") {
@@ -1291,15 +1293,17 @@ class BarbaraRuntime(private val context: Context) {
     }
 
     private fun validateRoleAbilityTransition(previous: JSONObject, next: JSONObject, action: String, evidence: JSONObject) {
-        val role = previous.optString("role")
-        val rank = previous.optInt("roleAbilityRank", 4).coerceIn(1, 10)
-        require(next.optString("role") == role && next.optInt("roleAbilityRank", 4) == rank) { "Função/Grau não podem mudar nesta transação" }
+        val role = previous.optString("role").lowercase()
+        val rank = previous.optInt("roleAbilityRank", 0)
+        require(rank in 1..10) { "Grau de Função inválido" }
+        require(next.optString("role").lowercase() == role && next.optInt("roleAbilityRank", 0) == rank) { "Função/Grau não podem mudar nesta transação" }
         when (action) {
             "solo_combat_awareness_allocate" -> {
                 require(role == "solo") { "Combat Awareness exige Solo" }
                 val allocation = next.optJSONObject("roleAbilityState")?.optJSONObject("combatAwareness") ?: error("Alocação Combat Awareness ausente")
                 val keys = listOf("damageDeflection", "fumbleRecovery", "initiativeReaction", "precisionAttack", "spotWeakness", "threatDetection")
-                val total = keys.sumOf { allocation.optInt(it, 0).coerceAtLeast(0) }
+                require(keys.all { allocation.optInt(it, -1) in 0..rank }) { "Pontos de Combat Awareness inválidos" }
+                val total = keys.sumOf { allocation.optInt(it, 0) }
                 require(total == rank) { "Combat Awareness deve usar exatamente o Rank" }
                 require(allocation.optInt("damageDeflection", 0) in setOf(0,2,4,6,8,10)) { "Damage Deflection inválido" }
                 require(allocation.optInt("fumbleRecovery", 0) in setOf(0,4)) { "Fumble Recovery inválido" }
@@ -3234,29 +3238,23 @@ class BarbaraRuntime(private val context: Context) {
         val skills = c.optJSONObject("skills") ?: JSONObject().also { c.put("skills", it) }
         val derived = c.optJSONObject("derived") ?: JSONObject().also { c.put("derived", it) }
 
-        // Canonical skill to governing stat mapping (Core Book v1.25 pp. 130-142)
-        val skillStatMap = mapOf(
-            "athletics" to "DEX", "contortionist" to "DEX", "dance" to "DEX", "stealth" to "DEX",
-            "drive land vehicle" to "REF", "drive_land" to "REF", "pilot air vehicle" to "REF", "pilot_air" to "REF",
-            "pilot sea vehicle" to "REF", "pilot_sea" to "REF", "riding" to "REF",
-            "brawling" to "DEX", "brawl" to "DEX", "evasion" to "DEX", "martial arts" to "DEX", "martial" to "DEX",
-            "melee weapon" to "DEX", "melee" to "DEX",
-            "archery" to "REF", "autofire" to "REF", "handgun" to "REF", "heavy weapons" to "REF", "heavy_weapons" to "REF", "shoulder arms" to "REF", "shoulder" to "REF",
-            "concentration" to "WILL", "conceal/reveal objects" to "INT", "conceal" to "INT", "lip reading" to "INT", "lipread" to "INT", "perception" to "INT", "tracking" to "INT",
-            "accounting" to "INT", "animal handling" to "INT", "animal" to "INT", "bureaucracy" to "INT", "business" to "INT", "composition" to "INT", "criminology" to "INT", "cryptography" to "INT", "deduction" to "INT", "education" to "INT", "gamble" to "INT", "language" to "INT", "library search" to "INT", "library" to "INT", "local expert" to "INT", "local_home" to "INT", "science" to "INT", "tactics" to "INT", "wilderness survival" to "INT", "wilderness" to "INT",
-            "acting" to "COOL", "play instrument" to "TECH", "instrument" to "TECH",
-            "bribery" to "COOL", "conversation" to "EMP", "human perception" to "EMP", "human_perception" to "EMP", "interrogation" to "COOL", "persuasion" to "COOL", "personal grooming" to "COOL", "grooming" to "COOL", "streetwise" to "COOL", "trading" to "COOL", "wardrobe & style" to "COOL", "wardrobe" to "COOL",
-            "air vehicle tech" to "TECH", "air_tech" to "TECH", "basic tech" to "TECH", "basic_tech" to "TECH", "cybertech" to "TECH", "demolitions" to "TECH", "electronic/security tech" to "TECH", "electronics" to "TECH", "first aid" to "TECH", "first_aid" to "TECH", "forgery" to "TECH", "land vehicle tech" to "TECH", "land_tech" to "TECH", "paint/draw/sculpt" to "TECH", "art" to "TECH", "paramedic" to "TECH", "photography/film" to "TECH", "photo" to "TECH", "pick lock" to "TECH", "pick_lock" to "TECH", "pick pocket" to "TECH", "pick_pocket" to "TECH", "sea vehicle tech" to "TECH", "sea_tech" to "TECH", "weaponstech" to "TECH"
-        )
-
         // Wound state modifier (Core Book p. 186): Seriously Wounded = -2, Mortally Wounded = -4
         val maxHp = derived.optInt("maxHp", c.optInt("maxHp", 40))
         val currentHp = derived.optInt("hp", c.optInt("hp", maxHp))
         val woundPenalty = CpredAdventureDamageMath.woundPenalty(currentHp, maxHp)
 
         fun skillRank(name: String): Int {
-            val key = name.trim().lowercase().replace(" ", "_")
-            return skills.optInt(key, skills.optInt(name.trim(), skills.optInt(name.trim().lowercase(), 0)))
+            val spec = CpredAdventureSkills.find(name) ?: return 0
+            if (spec.key == "medical_tech") {
+                val medicine = c.optJSONObject("roleAbilityState")?.optJSONObject("medicine")
+                return if (c.optString("role").equals("medtech", true))
+                    ((medicine?.optInt("pharmaceuticals", 0) ?: 0) + (medicine?.optInt("cryosystem", 0) ?: 0)).coerceIn(0, 10) else 0
+            }
+            if (skills.has(spec.key)) return skills.optInt(spec.key, 0).coerceIn(0, 10)
+            for (key in skills.keys()) {
+                if (CpredAdventureSkills.find(key)?.key == spec.key) return skills.optInt(key, 0).coerceIn(0, 10)
+            }
+            return 0
         }
 
         when (type) {
@@ -3411,7 +3409,8 @@ class BarbaraRuntime(private val context: Context) {
 
             "OPPOSED_CHECK", "BAR_BRAWL_OPPOSED_CHECK" -> {
                 val attackerSkill = action.optString("skill", "Brawling")
-                val statName = skillStatMap[attackerSkill.lowercase()] ?: "DEX"
+                val statName = CpredAdventureSkills.find(attackerSkill)?.stat ?: return JSONObject()
+                    .put("ok", false).put("resolved", false).put("blocked", true).put("reason", "UNKNOWN_CANONICAL_SKILL")
                 val statVal = stats.optInt(statName, -1)
                 if (statVal < 0) {
                     return JSONObject().put("ok", false).put("resolved", false).put("blocked", true)
@@ -3931,7 +3930,8 @@ class BarbaraRuntime(private val context: Context) {
                 }
                 val dvVal = action.optInt("dv", action.optInt("difficulty", 13))
 
-                val candidates = rawSkill.split("/", "|").map { it.trim() }.filter { it.isNotBlank() && !it.contains("alternative", ignoreCase = true) }
+                val candidates = if (CpredAdventureSkills.find(rawSkill) != null) listOf(rawSkill) else
+                    rawSkill.split("/", "|").map { it.trim() }.filter { it.isNotBlank() && !it.contains("alternative", ignoreCase = true) }
                 var bestSkill = if (candidates.isNotEmpty()) candidates.first() else rawSkill
                 var bestTotal = -999
                 var bestStatName = "INT"
@@ -3940,7 +3940,9 @@ class BarbaraRuntime(private val context: Context) {
                 val d10 = evaluateDiceExpression("1d10")
 
                 for (cand in (if (candidates.isNotEmpty()) candidates else listOf(rawSkill))) {
-                    val sName = skillStatMap[cand.lowercase()] ?: "INT"
+                    val spec = CpredAdventureSkills.find(cand) ?: continue
+                    if (spec.key == "medical_tech" && !c.optString("role").equals("medtech", true)) continue
+                    val sName = spec.stat
                     val sVal = stats.optInt(sName, -1)
                     if (sVal >= 0) {
                         val skVal = skillRank(cand)
@@ -4329,4 +4331,82 @@ object CpredAdventureDamageMath {
         val ablation = if (penetration > 0) minOf(armor, if (armorPiercing) 2 else 1) else 0
         return Result(effective, penetration, ablation, if (critical) 5 else 0)
     }
+}
+
+// Canonical skill aliases shared by generic adventure checks, from MASTER_SKILLS.
+object CpredAdventureSkills {
+    data class Skill(val key: String, val stat: String, val aliases: List<String>)
+    private fun normalize(value: String): String = java.text.Normalizer.normalize(value.trim().lowercase(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("""\p{M}+"""), "").replace(Regex("""[^a-z0-9]+"""), " ").trim()
+    private val skills = listOf(
+        Skill("concentration", "WILL", listOf("Concentração")),
+        Skill("conceal", "INT", listOf("Ocultar/Revelar Objeto", "conceal/reveal objects", "conceal reveal object")),
+        Skill("lipread", "INT", listOf("Leitura Labial", "lip reading")),
+        Skill("perception", "INT", listOf("Percepção")),
+        Skill("tracking", "INT", listOf("Rastreamento")),
+        Skill("athletics", "DEX", listOf("Atletismo")),
+        Skill("contortionist", "DEX", listOf("Contorcionismo")),
+        Skill("dance", "DEX", listOf("Dança")),
+        Skill("endurance", "WILL", listOf("Resistência")),
+        Skill("resist", "WILL", listOf("Resistir Tortura/Drogas", "resist torture/drugs", "resist torture drugs", "resist_torture_drugs")),
+        Skill("stealth", "DEX", listOf("Furtividade")),
+        Skill("drive_land", "REF", listOf("Condução Terrestre", "drive land vehicle", "drive land")),
+        Skill("pilot_air", "REF", listOf("Pilotar Veículo Aéreo", "pilot air vehicle")),
+        Skill("pilot_sea", "REF", listOf("Pilotar Veículo Marítimo", "pilot sea vehicle")),
+        Skill("riding", "REF", listOf("Montaria")),
+        Skill("accounting", "INT", listOf("Contabilidade")),
+        Skill("animal", "INT", listOf("Lidar com Animais", "animal handling")),
+        Skill("bureaucracy", "INT", listOf("Burocracia")),
+        Skill("business", "INT", listOf("Negócios")),
+        Skill("composition", "INT", listOf("Composição")),
+        Skill("criminology", "INT", listOf("Criminologia")),
+        Skill("cryptography", "INT", listOf("Criptografia")),
+        Skill("deduction", "INT", listOf("Dedução")),
+        Skill("education", "INT", listOf("Educação")),
+        Skill("gamble", "INT", listOf("Jogatina")),
+        Skill("language_street", "INT", listOf("Idioma (Streetslang)", "language", "streetslang", "language streetslang")),
+        Skill("library", "INT", listOf("Pesquisa em Biblioteca", "library search")),
+        Skill("local_home", "INT", listOf("Especialista Local (Seu Bairro)", "local expert")),
+        Skill("science", "INT", listOf("Ciência")),
+        Skill("tactics", "INT", listOf("Tática")),
+        Skill("wilderness", "INT", listOf("Sobrevivência no Ermo", "wilderness survival")),
+        Skill("brawling", "DEX", listOf("Briga", "brawl")),
+        Skill("evasion", "DEX", listOf("Evasão")),
+        Skill("martial", "DEX", listOf("Artes Marciais", "martial arts")),
+        Skill("melee", "DEX", listOf("Arma Corpo a Corpo", "melee weapon")),
+        Skill("acting", "COOL", listOf("Atuação")),
+        Skill("instrument", "TECH", listOf("Tocar Instrumento", "play instrument")),
+        Skill("archery", "REF", listOf("Arco e Flecha")),
+        Skill("autofire", "REF", listOf("Fogo Automático")),
+        Skill("handgun", "REF", listOf("Pistolas")),
+        Skill("heavy_weapons", "REF", listOf("Armas Pesadas")),
+        Skill("shoulder", "REF", listOf("Armas de Ombro", "shoulder arms")),
+        Skill("bribery", "COOL", listOf("Suborno")),
+        Skill("conversation", "EMP", listOf("Conversa")),
+        Skill("human_perception", "EMP", listOf("Percepção Humana")),
+        Skill("interrogation", "COOL", listOf("Interrogatório")),
+        Skill("persuasion", "COOL", listOf("Persuasão")),
+        Skill("grooming", "COOL", listOf("Cuidados Pessoais", "personal grooming")),
+        Skill("streetwise", "COOL", listOf("Manha das Ruas")),
+        Skill("trading", "COOL", listOf("Negociação")),
+        Skill("wardrobe", "COOL", listOf("Vestuário e Estilo", "wardrobe & style", "wardrobe style")),
+        Skill("air_tech", "TECH", listOf("Tecnologia de Veículos Aéreos", "air vehicle tech")),
+        Skill("basic_tech", "TECH", listOf("Tecnologia Básica")),
+        Skill("cybertech", "TECH", listOf("Cybertech")),
+        Skill("demolitions", "TECH", listOf("Demolições")),
+        Skill("electronics", "TECH", listOf("Eletrônica/Segurança", "electronic/security tech", "electronics security", "electronic security tech")),
+        Skill("first_aid", "TECH", listOf("Primeiros Socorros")),
+        Skill("forgery", "TECH", listOf("Falsificação")),
+        Skill("land_tech", "TECH", listOf("Tecnologia de Veículos Terrestres", "land vehicle tech")),
+        Skill("art", "TECH", listOf("Pintar/Desenhar/Esculpir", "paint/draw/sculpt")),
+        Skill("paramedic", "TECH", listOf("Paramédico")),
+        Skill("photo", "TECH", listOf("Fotografia/Filme", "photography/film")),
+        Skill("pick_lock", "TECH", listOf("Arrombamento")),
+        Skill("pick_pocket", "TECH", listOf("Bater Carteira")),
+        Skill("sea_tech", "TECH", listOf("Tecnologia de Veículos Marítimos", "sea vehicle tech")),
+        Skill("weaponstech", "TECH", listOf("Tecnologia de Armas", "weapons tech")),
+        Skill("medical_tech", "TECH", listOf("Medical Tech", "Tecnologia Médica"))
+    )
+    private val byAlias = skills.flatMap { skill -> (skill.aliases + skill.key).map { normalize(it) to skill } }.toMap()
+    fun find(name: String): Skill? = byAlias[normalize(name)]
 }
