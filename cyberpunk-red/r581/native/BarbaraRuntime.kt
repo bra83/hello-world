@@ -2169,17 +2169,35 @@ class BarbaraRuntime(private val context: Context) {
             .put("transactionId", result.optString("transaction_id"))
     }
 
-    fun commitCharacterMechanic(payload: JSONObject): JSONObject {
+    fun commitCharacterMechanic(payload: JSONObject): JSONObject = synchronized(canonicalTurnLock) {
         val characterId = payload.getString("characterId")
         val mechanic = payload.getString("mechanic")
         val action = payload.getString("action")
         val evidence = payload.getJSONObject("evidence")
         val previous = storedCharacter(characterId)?.let(::JSONObject) ?: error("Personagem canônico inexistente")
-        val character = JSONObject(payload.getJSONObject("character").toString())
+        var character = JSONObject(payload.getJSONObject("character").toString())
         require(character.optString("characterId") == characterId) { "characterId divergente" }
-        validateMechanicTransition(previous, character, mechanic, action, evidence)
+        val expected = character.optLong("_expectedStateVersion",character.optLong("stateVersion",-1L))
+        val actual = previous.optLong("stateVersion",0L)
+        if (expected >= 0L && actual > 0L && expected != actual)
+            return JSONObject().put("ok",false).put("resolved",false).put("blocked",true).put("reason","CAS_STATE_VERSION_CONFLICT")
+                .put("expectedStateVersion",expected).put("actualStateVersion",actual)
+        if(mechanic=="progression" && action=="award_session_ip"){
+            // Award is a separate explicit adjudication operation, never an adventure narrator action.
+            val award=CpredCampaignLedger.awardSession(previous,evidence)
+            if(!award.optBoolean("ok"))return award
+            if(award.optBoolean("replayed"))return award
+            character=award.getJSONObject("character")
+        } else {
+            if(!CpredCampaignLedger.sameProgression(previous,character))
+                return JSONObject().put("ok",false).put("resolved",false).put("blocked",true).put("reason","UNAUTHORIZED_PROGRESSION_CHANGE")
+            validateMechanicTransition(previous, character, mechanic, action, evidence)
+        }
+        character.remove("_expectedStateVersion")
+        character.put("stateVersion",actual+1L)
         val requestId = "mechanic-${UUID.randomUUID()}"
         val ruleRef = when (mechanic) {
+            "progression" -> "cpred-core-v1.25://improvement-points"
             "single_player_mode" -> "cpred-single-player-mode-v1.0://oracle-mission-beats-morale-clocks"
             "interface_red_vol5" -> "cpred-interface-red-vol5-v1.1://investigation-cyberpets-screamsheet-agents-derby"
             "hope_reborn" -> "cpred-hope-reborn-v1.1://campaign-hacking-agents-roller-derby"
@@ -2248,8 +2266,10 @@ class BarbaraRuntime(private val context: Context) {
         }
         val result = committed.optJSONObject("result") ?: JSONObject()
         val response = JSONObject().put("ok", true).put("mode", "barbara-platform-typed-mechanic")
-            .put("characterId", characterId).put("stateVersion", result.optLong("state_version", -1L))
+             .put("characterId", characterId).put("stateVersion", character.getLong("stateVersion"))
             .put("transactionId", result.optString("transaction_id"))
+        if(mechanic=="progression") response.put("improvementPoints",character.optInt("improvementPoints"))
+            .put("receipt",character.getJSONObject("campaignState").getJSONObject("sessionIpReceiptsV1").getJSONObject(evidence.getString("sessionId")))
         canonicalGameTimeSeconds(committed)?.let { seconds ->
             syncCharacterClockProjection(characterId, seconds, requestId, result)?.let { response.put("worldTimeAdvance", it) }
         }
@@ -3129,6 +3149,9 @@ class BarbaraRuntime(private val context: Context) {
                 return deny("IDEMPOTENCY_KEY_REUSE_MISMATCH")
             return JSONObject(already.toString()).put("replayed", true)
         }
+        // Legacy entries are ambiguous without migration. Never silently repay a known transaction.
+        if(walletPrefs.getString("tx:$key",null)!=null || walletPrefs.getString("tx:$txId",null)!=null)
+            return deny("LEGACY_WALLET_RECEIPT_RECONCILIATION_REQUIRED")
         // Prevent a second key from paying the same unique reward or recovered item.
         val allNames = receipts.names() ?: JSONArray()
         for (i in 0 until allNames.length()) {
@@ -3141,10 +3164,12 @@ class BarbaraRuntime(private val context: Context) {
                     if (paid.optString(j) == items.optString(k)) return deny("RECOVERED_ITEM_ALREADY_PAID")
             }
         }
-        val old = c.optInt("eurobucks", c.optInt("cash", -1))
-        if (old < 0 || amount > Int.MAX_VALUE - old) return deny("INVALID_OR_OVERFLOWED_BALANCE")
-        val next = old + amount
-        c.put("eurobucks", next).put("cash", next)
+        val credit = CpredCampaignLedger.creditWallet(c,amount)
+        if(!credit.optBoolean("ok"))return deny(credit.optString("reason"))
+        val next = credit.getInt("balanceAfterEb")
+        val updated = credit.getJSONObject("character")
+        c.put("economy",updated.getJSONObject("economy")).put("eurobucks",next).put("cash",next)
+        c.put("stateVersion",c.optLong("stateVersion",0L)+1L)
         val receipt = JSONObject()
             .put("ok", true).put("resolved", true).put("blocked", false).put("found", true)
             .put("durable", true).put("status", "committed").put("authority", "barbara-wallet-ledger")
@@ -4693,5 +4718,63 @@ object CpredRoleAdvancement {
             }
         }
         return JSONObject().put("ok",true).put("state",state)
+    }
+}
+
+// Shared pure transitions: explicit, local session adjudication and one canonical wallet balance.
+object CpredCampaignLedger {
+    private fun deny(reason:String)=JSONObject().put("ok",false).put("resolved",false).put("blocked",true).put("reason",reason)
+    private fun intValue(value:Any?):Int? {
+        if(value !is Number || value.toDouble()!=value.toInt().toDouble())return null
+        return value.toInt()
+    }
+    private fun same(a:Any?,b:Any?):Boolean {
+        if(a is JSONObject && b is JSONObject){
+            val keys=a.keys().asSequence().toSet()
+            return keys==b.keys().asSequence().toSet() && keys.all{same(a.opt(it),b.opt(it))}
+        }
+        if(a is JSONArray && b is JSONArray)return a.length()==b.length() && (0 until a.length()).all{same(a.opt(it),b.opt(it))}
+        if(a is Number && b is Number)return a.toDouble()==b.toDouble()
+        return a==b
+    }
+    fun sameProgression(previous:JSONObject,next:JSONObject):Boolean {
+        if((previous.opt("improvementPoints")?:0)!=(next.opt("improvementPoints")?:0))return false
+        for(key in listOf("sessionIpReceiptsV1","ipReceiptsV1")){
+            val a=previous.optJSONObject("campaignState")?.optJSONObject(key)?:JSONObject()
+            val b=next.optJSONObject("campaignState")?.optJSONObject(key)?:JSONObject()
+            if(!same(a,b))return false
+        }
+        return true
+    }
+    fun creditWallet(c:JSONObject,amount:Int):JSONObject {
+        val old=intValue(c.optJSONObject("economy")?.opt("eurobucks")?:c.opt("eurobucks")?:c.opt("cash"))
+            ?:return deny("INVALID_OR_OVERFLOWED_BALANCE")
+        if(old<0||amount<=0||amount>Int.MAX_VALUE-old)return deny("INVALID_OR_OVERFLOWED_BALANCE")
+        val out=JSONObject(c.toString());val balance=old+amount
+        val economy=out.optJSONObject("economy")?:JSONObject()
+        economy.put("eurobucks",balance);out.put("economy",economy).put("eurobucks",balance).put("cash",balance)
+        return JSONObject().put("ok",true).put("balanceAfterEb",balance).put("character",out)
+    }
+    fun awardSession(c:JSONObject,evidence:JSONObject):JSONObject {
+        val id=evidence.optString("sessionId").trim();val campaignId=evidence.optString("campaignId").trim()
+        val rationale=evidence.optString("rationale").trim();val amount=intValue(evidence.opt("amount"))
+        if(!Regex("^[A-Za-z0-9_.:-]{1,120}$").matches(id)||!Regex("^[A-Za-z0-9_.:-]{1,120}$").matches(campaignId))return deny("SESSION_SCOPE_REQUIRED")
+        if(evidence.opt("confirmed")!=true||rationale.isBlank()||rationale.length>1000)return deny("EXPLICIT_ADJUDICATION_REQUIRED")
+        if(amount==null||amount<=0)return deny("INVALID_IP_AWARD")
+        val state=c.optJSONObject("campaignState")?:return deny("CAMPAIGN_SCOPE_REQUIRED")
+        val actual=state.optJSONObject("session")?.optString("campaignId")?.takeIf{it.isNotBlank()}?:state.optString("campaignId")
+        if(actual!=campaignId)return deny("CAMPAIGN_SCOPE_MISMATCH")
+        val previous=state.optJSONObject("sessionIpReceiptsV1")?.optJSONObject(id)
+        if(previous!=null){
+            if(previous.optString("campaignId")!=campaignId||previous.optInt("amount")!=amount||previous.optString("rationale")!=rationale)return deny("IP_SESSION_ALREADY_AWARDED")
+            return JSONObject().put("ok",true).put("resolved",true).put("replayed",true).put("receipt",JSONObject(previous.toString())).put("improvementPoints",c.optInt("improvementPoints"))
+        }
+        val ip=intValue(c.opt("improvementPoints"))?:return deny("INVALID_PROGRESSION_STATE")
+        if(ip<0||amount>Int.MAX_VALUE-ip)return deny("INVALID_PROGRESSION_STATE")
+        val next=JSONObject(c.toString());val campaign=next.getJSONObject("campaignState")
+        val receipts=campaign.optJSONObject("sessionIpReceiptsV1")?:JSONObject().also{campaign.put("sessionIpReceiptsV1",it)}
+        val receipt=JSONObject().put("sessionId",id).put("campaignId",campaignId).put("amount",amount).put("rationale",rationale).put("ipBefore",ip).put("ipAfter",ip+amount).put("authority","explicit-session-adjudication")
+        receipts.put(id,receipt);next.put("improvementPoints",ip+amount)
+        return JSONObject().put("ok",true).put("resolved",true).put("receipt",receipt).put("character",next)
     }
 }

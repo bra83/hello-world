@@ -378,3 +378,24 @@ export function acquireRole(character,newRole,{allocation,pharmaceutical}={}){
  next.role=newRole;next.roleAbilityRank=1;next.roleAbilityState=state;next.improvementPoints-=60;
  return{...q,character:next,ipAfter:next.improvementPoints};
 }
+
+// Manual adjudication: caller must obtain explicit confirmation outside the narrative model.
+// The amount is a GM judgment, not inferred from a scene, and is persisted once per session.
+export function awardSessionIp(character,{sessionId,campaignId,amount,rationale,confirmed}={}){
+ const deny=reason=>({ok:false,reason});
+ const id=x=>typeof x==='string'&&/^[A-Za-z0-9_.:-]{1,120}$/.test(x);
+ sessionId=typeof sessionId==='string'?sessionId.trim():sessionId;campaignId=typeof campaignId==='string'?campaignId.trim():campaignId;
+ if(!id(sessionId)||!id(campaignId))return deny('SESSION_SCOPE_REQUIRED');
+ rationale=typeof rationale==='string'?rationale.trim():'';
+ if(confirmed!==true||!rationale||rationale.length>1000)return deny('EXPLICIT_ADJUDICATION_REQUIRED');
+ if(!Number.isInteger(amount)||amount<=0||amount>2147483647)return deny('INVALID_IP_AWARD');
+ const state=character?.campaignState,actual=state?.session?.campaignId||state?.campaignId;
+ if(actual!==campaignId)return deny('CAMPAIGN_SCOPE_MISMATCH');
+ const prior=Object.hasOwn(state?.sessionIpReceiptsV1||{},sessionId)?state.sessionIpReceiptsV1[sessionId]:null;
+ if(prior){if(prior.campaignId!==campaignId||prior.amount!==amount||prior.rationale!==rationale)return deny('IP_SESSION_ALREADY_AWARDED');return{ok:true,replayed:true,receipt:structuredClone(prior),improvementPoints:character.improvementPoints}}
+ const ip=character?.improvementPoints;
+ if(!Number.isInteger(ip)||ip<0||ip+amount>2147483647)return deny('INVALID_PROGRESSION_STATE');
+ const next=structuredClone(character),receipt={sessionId,campaignId,amount,rationale,ipBefore:ip,ipAfter:ip+amount,authority:'explicit-session-adjudication'};
+ next.campaignState.sessionIpReceiptsV1={...(next.campaignState.sessionIpReceiptsV1||{}),[sessionId]:receipt};next.improvementPoints=ip+amount;
+ return{ok:true,character:next,receipt};
+}

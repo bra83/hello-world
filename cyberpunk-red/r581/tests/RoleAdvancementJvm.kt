@@ -52,4 +52,22 @@ fun main() {
     }
     checkCase(original.getInt("improvementPoints")==200 && original.getJSONArray("roleHistory").length()==1,"immutable acquisition")
     println("NATIVE_ROLE_JVM_PASS $count checks")
+    count=0
+    val c=JSONObject().put("improvementPoints",120).put("campaignState",JSONObject().put("campaignId","campaign-1"))
+        .put("economy",JSONObject().put("eurobucks",500).put("equipmentBudget",99)).put("cash",10)
+    val award=JSONObject().put("sessionId","session-1").put("campaignId","campaign-1").put("amount",40).put("rationale","Session review").put("confirmed",true)
+    val credited=CpredCampaignLedger.awardSession(c,award).getJSONObject("character")
+    checkCase(credited.getInt("improvementPoints")==160,"credit IP")
+    checkCase(c.getInt("improvementPoints")==120,"immutable IP")
+    checkCase(CpredCampaignLedger.awardSession(credited,award).optBoolean("replayed"),"replay IP")
+    checkCase(!CpredCampaignLedger.awardSession(credited,JSONObject(award.toString()).put("amount",60)).optBoolean("ok"),"conflicting IP")
+    checkCase(!CpredCampaignLedger.awardSession(c,JSONObject(award.toString()).put("confirmed",false)).optBoolean("ok"),"confirmation")
+    checkCase(!CpredCampaignLedger.awardSession(c,JSONObject(award.toString()).put("campaignId","other")).optBoolean("ok"),"campaign scope")
+    checkCase(!CpredCampaignLedger.sameProgression(c,credited),"block untyped credit")
+    checkCase(CpredCampaignLedger.sameProgression(credited,JSONObject(credited.toString())),"preserve receipt")
+    val wallet=CpredCampaignLedger.creditWallet(c,500).getJSONObject("character")
+    checkCase(wallet.getInt("cash")==1000 && wallet.getInt("eurobucks")==1000 && wallet.getJSONObject("economy").getInt("eurobucks")==1000,"wallet aliases")
+    checkCase(wallet.getJSONObject("economy").getInt("equipmentBudget")==99,"budget preserved")
+    checkCase(!CpredCampaignLedger.creditWallet(c,Int.MAX_VALUE).optBoolean("ok"),"overflow")
+    println("NATIVE_CAMPAIGN_LEDGER_PASS $count checks")
 }
