@@ -222,6 +222,7 @@ export function validateCharacter(char,{campaign=false}={}){
   if(!Number.isInteger(char?.improvementPoints)||char.improvementPoints<0) errors.push('Improvement Points devem ser um inteiro não negativo.');
   if(!Number.isInteger(char?.reputation?.level)||char.reputation.level<0||char.reputation.level>10) errors.push('Reputation deve ficar entre 0 e 10.');
   const roleHistory=Array.isArray(char?.roleHistory)?char.roleHistory:[];const activeRoles=roleHistory.filter(x=>x?.active);if(activeRoles.length!==1) errors.push('Histórico de Funções deve ter exatamente uma Função ativa.');else if(activeRoles[0].role!==char.role||Number(activeRoles[0].rank)!==Number(char.roleAbilityRank)) errors.push('Função/Grau ativos divergem do histórico de Funções.');
+  if(campaign){const seen=new Set();for(const row of roleHistory){if(!row||!ROLES.some(r=>r.id===row.role)||seen.has(row.role)||!Number.isInteger(row.rank)||row.rank<1||row.rank>10){errors.push('Histórico de Funções inválido.');break}seen.add(row.role);if(row.role!==char.role&&(!char.roleAbilityStates?.[row.role]||!validateRoleAbilityState({role:row.role,roleAbilityRank:row.rank,roleAbilityState:char.roleAbilityStates[row.role]}).ok))errors.push('Estado de Função anterior ausente ou inválido: '+row.role);}}
   if(!char?.lifepath?.culturalLanguage) errors.push('Idioma cultural ausente.');
   const cultural=Object.entries(char?.skills||{}).find(([id])=>id.startsWith('language_cultural_')); if(!cultural||(campaign?cultural[1]<4||cultural[1]>10:cultural[1]!==4)) errors.push('Idioma cultural inválido.');
   return {ok:errors.length===0,errors,summary:{statTotal:STATS.reduce((s,k)=>s+(char?.stats?.[k]||0),0),skillCost:skillCost(mainSkills),hp:d.maxHp,humanity:d.maxHumanity}};
@@ -305,20 +306,20 @@ export function improveSkill(character,skillId){
  return{...q,character:next,ipAfter:next.improvementPoints};
 }
 
-export function roleImprovementQuote(character){
- const role=String(character?.role||'').toLowerCase(),rank=character?.roleAbilityRank,ip=character?.improvementPoints;
+export function roleImprovementQuote(character,roleId=character?.role){
+ const role=String(roleId||'').toLowerCase(),rank=roleRank(character,role),ip=character?.improvementPoints;
  if(!ROLES.some(x=>x.id===role)||!Number.isInteger(rank)||rank<1||rank>10||!Number.isInteger(ip)||ip<0)return{ok:false,reason:'invalid-progression-state'};
  if(rank===10)return{ok:false,reason:'rank-cap'};
  const history=character.roleHistory||[],active=history.filter(x=>x.active);
- if(active.length!==1||active[0].role!==role||active[0].rank!==rank)return{ok:false,reason:'role-history-mismatch'};
+ if(!validRoleHistory(character)||active.length!==1||active[0].role!==character.role||active[0].rank!==character.roleAbilityRank)return{ok:false,reason:'role-history-mismatch'};
  const nextRank=rank+1,cost=nextRank*60;
  return{ok:true,role,rank,nextRank,cost,affordable:ip>=cost};
 }
-export function improveRole(character,{allocation,pharmaceutical}={}){
- const q=roleImprovementQuote(character);if(!q.ok)return q;
+export function improveRole(character,{allocation,pharmaceutical,roleId=character?.role}={}){
+ const q=roleImprovementQuote(character,roleId);if(!q.ok)return q;
  if(!q.affordable)return{ok:false,reason:'insufficient-ip',cost:q.cost};
- const next=structuredClone(character),state=next.roleAbilityState||{},rank=q.nextRank,oldRank=q.rank;
- if(!validateRoleAbilityState(character).ok)return{ok:false,reason:'invalid-existing-role-state'};
+ const next=structuredClone(character),state=structuredClone(roleState(next,q.role)||{}),rank=q.nextRank,oldRank=q.rank;
+ if(!validateRoleAbilityState({role:q.role,roleAbilityRank:oldRank,roleAbilityState:state}).ok)return{ok:false,reason:'invalid-existing-role-state'};
  switch(q.role){
  case 'solo':{const v=normalizeCombatAwareness(allocation||{},rank);if(!v.ok)return{ok:false,reason:'invalid-combat-awareness'};state.combatAwareness=v.allocation;break}
  case 'tech':{const old=state.maker||{},v=validateMakerAllocation(allocation||{},rank);if(!v.ok||Object.keys(v.allocation).some(k=>v.allocation[k]<Number(old[k]||0)||v.allocation[k]>Number(old[k]||0)+1))return{ok:false,reason:'invalid-maker-increment'};state.maker=v.allocation;break}
@@ -331,7 +332,49 @@ export function improveRole(character,{allocation,pharmaceutical}={}){
  case 'exec':{const before=execTeamwork(oldRank),after=execTeamwork(rank);state.teamwork=after;if(after.teamSlots>before.teamSlots)state.pendingTeamChoices=(state.pendingTeamChoices||0)+after.teamSlots-before.teamSlots;break}
  case 'nomad':state.moto=nomadMoto(rank);state.pendingMotoChoices=(state.pendingMotoChoices||0)+1;break;
  }
- next.roleAbilityState=state;next.roleAbilityRank=rank;next.roleHistory.find(x=>x.active).rank=rank;
+ next.roleAbilityStates={...(next.roleAbilityStates||{}),[q.role]:state};next.roleHistory.find(x=>x.role===q.role).rank=rank;
+ if(next.role===q.role){next.roleAbilityState=state;next.roleAbilityRank=rank;}
  next.improvementPoints-=q.cost;
+ return{...q,character:next,ipAfter:next.improvementPoints};
+}
+
+// Role history records acquisition order, not which powers are usable.
+function validRoleHistory(character){
+ const h=character?.roleHistory;if(!Array.isArray(h)||!h.length||h.length>ROLES.length)return false;
+ const seen=new Set();for(const row of h){if(!row||!ROLES.some(r=>r.id===row.role)||seen.has(row.role)||!Number.isInteger(row.rank)||row.rank<1||row.rank>10)return false;seen.add(row.role)}
+ const active=h.filter(x=>x.active);
+ return active.length===1&&active[0].role===character.role&&active[0].rank===character.roleAbilityRank;
+}
+export function roleRank(character,roleId){
+ const role=String(roleId||'').toLowerCase();
+ if(!ROLES.some(x=>x.id===role))return 0;
+ if(character?.role===role)return character.roleAbilityRank;
+ return character?.roleHistory?.find(x=>x.role===role)?.rank??0;
+}
+export function roleState(character,roleId){
+ return character?.role===roleId?character.roleAbilityState:character?.roleAbilityStates?.[roleId];
+}
+export function multiclassQuote(character,newRole){
+ if(!validRoleHistory(character))return{ok:false,reason:'role-history-mismatch'};
+ if(!ROLES.some(r=>r.id===newRole))return{ok:false,reason:'unknown-role'};
+ if(character.roleHistory.some(x=>x.role===newRole))return{ok:false,reason:'role-already-owned'};
+ if(character.roleHistory.some(x=>x.rank<4))return{ok:false,reason:'previous-role-rank-four-required'};
+ if(!Number.isInteger(character.improvementPoints)||character.improvementPoints<0)return{ok:false,reason:'invalid-progression-state'};
+ for(const row of character.roleHistory){if(!roleState(character,row.role)||!validateRoleAbilityState({role:row.role,roleAbilityRank:row.rank,roleAbilityState:roleState(character,row.role)}).ok)return{ok:false,reason:'invalid-existing-role-state'}}
+ return{ok:true,role:newRole,rank:1,cost:60,affordable:character.improvementPoints>=60};
+}
+export function acquireRole(character,newRole,{allocation,pharmaceutical}={}){
+ const q=multiclassQuote(character,newRole);if(!q.ok)return q;if(!q.affordable)return{ok:false,reason:'insufficient-ip',cost:q.cost};
+ let state;
+ switch(newRole){
+ case 'solo':{const v=normalizeCombatAwareness(allocation||{},1);if(!v.ok)return{ok:false,reason:'invalid-combat-awareness'};state={combatAwareness:v.allocation};break}
+ case 'tech':{const v=validateMakerAllocation(allocation||{},1);if(!v.ok)return{ok:false,reason:'invalid-maker-increment'};state={maker:v.allocation};break}
+ case 'medtech':{const v=validateMedicineAllocation(allocation||{},1);if(!v.ok)return{ok:false,reason:'invalid-medicine-increment'};if(v.allocation.pharmaceuticals&&!PHARMACEUTICALS.includes(pharmaceutical))return{ok:false,reason:'pharmaceutical-choice-required'};state={medicine:v.allocation,pharmaceuticalAccess:v.allocation.pharmaceuticals?[pharmaceutical]:[]};break}
+ case 'nomad':state={moto:nomadMoto(1),familyVehiclePermissions:[],pendingMotoChoices:1};break;
+ default:state=initialRoleAbilityState({role:newRole,rank:1});
+ }
+ const next=structuredClone(character);next.roleAbilityStates={...(next.roleAbilityStates||{}),[next.role]:structuredClone(next.roleAbilityState),[newRole]:state};
+ next.roleHistory=next.roleHistory.map(row=>({...row,active:false}));next.roleHistory.push({role:newRole,rank:1,active:true});
+ next.role=newRole;next.roleAbilityRank=1;next.roleAbilityState=state;next.improvementPoints-=60;
  return{...q,character:next,ipAfter:next.improvementPoints};
 }
