@@ -209,3 +209,49 @@ test('Bathed in Red ending requires the corresponding exchange choice',async()=>
  assert.deepEqual(await rt.processEvent({type:'RESOLUTION',eventId:'bir_event_resolve_home'},{source:'host'}),[]);
  assert.equal((await rt.processEvent({type:'RESOLUTION',eventId:'bir_event_resolve_jail'},{source:'host'})).length,1);
 });
+
+
+test('Reaping Reaper clock max generates its authored consequence once, unless broadcast was stopped',async()=>{
+ const m=get('tales_red_reaping_reaper'),clockId='rtr_clock_broadcast';
+ const setup=async()=>{
+  const rt=new AdventureRuntime(m,{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+  await rt.enterLocation('rtr_virtex_transmitter');return rt;
+ };
+ const rt=await setup();
+ assert.deepEqual(await rt.processEvent({type:'CLOCK_MAX',clockId,threshold:5},{source:'host'}),[]);
+ for(let i=0;i<4;i++)await rt.advanceClockAndProcess(clockId);
+ assert.notEqual(rt.state.flags.rtr_broadcast_succeeded,true);
+ const reopened=new AdventureRuntime(m,{rng,state:rt.snapshot()});
+ const max=await reopened.advanceClockAndProcess(clockId);
+ assert.equal(max.eventResults.filter(e=>e.eventId==='rtr_event_broadcast_succeeds').length,1);
+ assert.equal(reopened.state.flags.rtr_broadcast_succeeded,true);
+ assert.equal(reopened.state.flags.rtr_first_operation_complete,true);
+ assert.equal(reopened.state.history.filter(x=>x.event==='rtr_final_reinforcement_modifier').length,1);
+ await reopened.advanceClockAndProcess(clockId);
+ assert.equal(reopened.state.history.filter(x=>x.event==='rtr_final_reinforcement_modifier').length,1);
+ const stopped=await setup();stopped.state.flags.rtr_scanner_acquired=true;
+ assert.equal((await stopped.processEvent({type:'RULE_RESULT',eventId:'rtr_event_stop_broadcast',ruleResult:{ok:true,resolved:true,passed:true}},{source:'host'})).length,1);
+ await stopped.advanceClockAndProcess(clockId,5);
+ assert.equal(stopped.state.flags.rtr_broadcast_stopped,true);
+ assert.notEqual(stopped.state.flags.rtr_broadcast_succeeded,true);
+ assert.equal(stopped.state.history.filter(x=>x.event==='rtr_final_reinforcement_modifier').length,0);
+});
+test('Stitch to Wear deadline keeps textual consequence across save restore and never duplicates',async()=>{
+ const m=get('tales_red_stitch_to_wear'),clockId='stw_clock_delivery_deadline';
+ const rt=new AdventureRuntime(m,{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ await rt.advanceClockAndProcess(clockId,2);
+ const reopened=new AdventureRuntime(m,{rng,state:rt.snapshot()});
+ await reopened.advanceClockAndProcess(clockId,1);
+ const deadline=()=>reopened.state.history.filter(x=>x.summary?.includes('Three-day recovery deadline'));
+ assert.equal(deadline().length,1);
+ await reopened.advanceClockAndProcess(clockId,1);
+ assert.equal(deadline().length,1);
+});
+test('Popcorn Flavored Kibble honors authored nested completion conditions',async()=>{
+ const m=get('tales_red_popcorn_kibble'),rt=new AdventureRuntime(m,{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ assert.notEqual(rt.state.status,'COMPLETED');
+ rt.state.flags.pfk_resolution_complete=true;
+ assert.equal((await rt.completeObjective('pfk_obj_finish_movie_gig')).blocked,false);
+ assert.equal(rt.state.flags.pfk_mission_complete,true);
+ assert.equal(rt.state.status,'COMPLETED');
+});
