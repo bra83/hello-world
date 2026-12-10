@@ -307,3 +307,118 @@ test('five legacy Street Stories close persistent adventure status only after th
   assert.deepEqual(await restored.processEvent(c.event,{source:'host'}),[],c.id);
  }
 });
+
+async function playAuthoredPath(id,steps,verify){
+ const {CyberpunkRulesAdapter}=await import('../runtime/cyberpunk_host_adapters.js');
+ const m=get(id);let allow=true,stored=null,hostCalls=0;
+ const adapter=new CyberpunkRulesAdapter({getCharacter:()=>({characterId:'audit-player'}),bridge:{resolveAdventureRuleAction:async payload=>{
+  hostCalls++;return {ok:true,resolved:true,passed:allow,authority:'barbara-host-bridge',outcome:allow?'SUCCESS':'FAILURE',actionId:payload.action.id};
+ }}});
+ const persistence=new AdventurePersistence({readState:()=>stored,writeState:s=>{stored=JSON.parse(JSON.stringify(s))}});
+ let rt=new AdventureRuntime(m,{rng,rulesAdapter:adapter,persistence});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ for(const step of steps){
+  if(step.location)await rt.enterLocation(step.location);
+  if(step.clock){await rt.advanceClockAndProcess(step.clock,step.amount||1);continue}
+  const ev=m.events.find(e=>e.id===step.id);assert.ok(ev,step.id);
+  const type=typeof ev.trigger==='string'?ev.trigger:ev.trigger?.type||ev.triggerType||ev.type||'AUTHORED_EVENT';
+  const event={type,eventId:step.id,...(step.hostResult?{ruleResult:{ok:true,resolved:true,passed:true,authority:'barbara-host-bridge'}}:{})};
+  if(step.denied){assert.deepEqual(await rt.processEvent(event,{source:'host'}),[],step.id);continue}
+  if(step.retry){
+   allow=false;
+   const blocked=await rt.processEvent(event,{source:'host'});
+   assert.equal(blocked[0]?.blockedByRules,true,step.id);
+   assert.equal(rt.state.triggeredEventIds.includes(step.id),false,step.id);
+   allow=true;
+  }
+  const result=await rt.processEvent(event,{source:'host'});
+  assert.equal(result.length,1,step.id);assert.equal(result[0].blockedByRules,false,step.id);
+  rt=new AdventureRuntime(m,{rng,rulesAdapter:adapter,persistence,state:migrateAdventureState(stored,m)});
+  assert.equal(rt.state.triggeredEventIds.includes(step.id),true,step.id);
+ }
+ await verify(rt,hostCalls);
+ assert.equal(rt.state.status,'COMPLETED',id);
+}
+test('Agents of Desire plays all three routes from contract through failed check, recovery and decision with reloads',async()=>{
+ for(const [ending,expected] of [['aod_event_till_death','TILL_DEATH_DO_US_PART'],['aod_event_charade','CHARADE_CONTINUES'],['aod_event_broken_masquerade','BROKEN_MASQUERADE']]){
+  await playAuthoredPath('tales_red_agents_of_desire',[
+   {location:'aod_server_farm',id:'aod_event_recover_agent',denied:true},
+   {location:'aod_afterlife',id:'aod_event_accept_job'},
+   {location:'aod_kodai_conapt',id:'aod_event_dead_ends_check',retry:true},
+   {location:'aod_lune_bleue',id:'aod_event_maurice_check'},
+   {location:'aod_server_farm',id:'aod_event_recover_agent'},
+   {location:'aod_kodai_conapt',id:ending}
+  ],async(rt,calls)=>{
+   assert.equal(calls,3);assert.equal(rt.state.flags.aod_resolution,expected);
+   assert.equal((await rt.completeObjective('aod_obj_find_ai')).blocked,false);
+   assert.equal(rt.state.flags.aod_mission_complete,true);
+  });
+ }
+});
+test('Stitch to Wear plays contract, discovery, blockade, recovery, deadline and both final choices',async()=>{
+ for(const ending of ['stw_event_return_suits','stw_event_sell_suits']){
+  await playAuthoredPath('tales_red_stitch_to_wear',[
+   {location:'stw_rambling_rose',id:'stw_event_recover_suits',denied:true},
+   {location:'stw_torrell_chiang',id:'stw_event_accept_job'},
+   {location:'stw_rc_market',id:'stw_event_meet_mynah'},
+   {location:'stw_blockade',id:'stw_event_pass_blockade',hostResult:true},
+   {location:'stw_fixie_safehouse',id:'stw_event_meet_fixie'},
+   {location:'stw_roseward',id:'stw_event_john_doe_friendly'},
+   {location:'stw_rambling_rose',id:'stw_event_recover_suits'},
+   {location:'stw_lightning_hq',id:'stw_event_resolve_negotiation'},
+   {clock:'stw_clock_delivery_deadline',amount:3},
+   {location:'stw_denouement',id:ending}
+  ],async rt=>{
+   assert.equal(rt.state.history.filter(x=>x.summary?.includes('Three-day recovery deadline')).length,1);
+   assert.equal(rt.state.flags.stw_suits_returned,ending==='stw_event_return_suits');
+   assert.equal(rt.state.flags.stw_suits_sold,ending==='stw_event_sell_suits');
+   assert.equal((await rt.completeObjective('stw_obj_recover_suits')).blocked,false);
+  });
+ }
+});
+test('Reaping Reaper plays both broadcast and Prime outcomes across operations without injected progression flags',async()=>{
+ for(const stopped of [true,false]){
+  await playAuthoredPath('tales_red_reaping_reaper',[
+   {location:'rtr_forlorn_hope',id:'rtr_event_accept_job'},
+   {location:'rtr_upper_marina_docks',id:'rtr_event_scanner_acquired'},
+   ...(stopped?[{location:'rtr_virtex_transmitter',id:'rtr_event_stop_broadcast',hostResult:true}]:[{location:'rtr_virtex_transmitter',id:'rtr_event_collect_scramblers',denied:true},{clock:'rtr_clock_broadcast',amount:5}]),
+   {location:'rtr_bits_bolts',id:'rtr_event_collect_scramblers'},
+   {location:'rtr_bits_bolts',id:'rtr_event_decline_renzer'},
+   {location:'rtr_forlorn_hope',id:'rtr_event_locate_prime_alternate'},
+   {location:'rtr_mindnutz',id:'rtr_event_start_final'},
+   {location:'rtr_mindnutz',id:stopped?'rtr_event_prime_destroyed':'rtr_event_prime_escaped',hostResult:true},
+   {location:'rtr_resolution',id:stopped?'rtr_event_resolve_success':'rtr_event_resolve_escape'}
+  ],async rt=>{
+   assert.equal(rt.state.flags.rtr_broadcast_stopped,stopped);
+   assert.equal(rt.state.flags.rtr_broadcast_succeeded,!stopped);
+   assert.equal(rt.state.history.filter(x=>x.event==='rtr_final_reinforcement_modifier').length,stopped?0:1);
+   assert.equal(rt.state.flags.rtr_prime_destroyed,stopped);
+   assert.equal(rt.state.flags.rtr_prime_escaped,!stopped);
+   assert.equal((await rt.completeObjective('rtr_obj_destroy_reaper')).blocked,false);
+  });
+ }
+});
+test('Popcorn Kibble plays optional Etan job or direct filming; failed checks and premature spotlight do not finish',async()=>{
+ for(const etan of [true,false]){
+  await playAuthoredPath('tales_red_popcorn_kibble',[
+   {id:'pfk_event_spotlight',denied:true},
+   {id:'pfk_event_rival_check',retry:true},{id:'pfk_event_hired'},
+   ...(etan?[{id:'pfk_event_accept_etan_job'},{id:'pfk_event_spotlight',denied:true},{id:'pfk_event_deliver_plates'},{id:'pfk_event_resolve_climax'}]:[]),
+   {id:'pfk_event_spotlight'}
+  ],async rt=>{
+   assert.equal(rt.state.flags.pfk_resolution_complete,true);
+   assert.equal((await rt.completeObjective('pfk_obj_finish_movie_gig')).blocked,false);
+   assert.equal(rt.state.flags.pfk_mission_complete,true);
+  });
+ }
+});
+test('native COMBAT_READY receipt cannot complete Red Knight defeat or reveal identity',async()=>{
+ const rt=new AdventureRuntime(get('tales_red_one_red_night'),{rng,rulesAdapter:{resolve:async()=>({ok:true,resolved:true,passed:true,outcome:'COMBAT_READY'})}});
+ await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ rt.state.flags.orn_grove_entered=true;
+ const event={type:'RULES_RESULT',eventId:'orn_event_defeat_red_knight'};
+ assert.deepEqual(await rt.processEvent({...event,ruleResult:{ok:true,resolved:true,passed:true,outcome:'COMBAT_READY'}},{source:'host'}),[]);
+ const result=await rt.processEvent(event,{source:'host'});
+ assert.equal(result[0]?.blockedByRules,true);
+ assert.notEqual(rt.state.flags.orn_red_knight_defeated,true);
+ assert.deepEqual(await rt.processEvent({type:'PLAYER_ACTION',eventId:'orn_event_reveal_identity'},{source:'host'}),[]);
+});

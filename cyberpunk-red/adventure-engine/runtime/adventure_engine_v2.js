@@ -82,6 +82,8 @@ export class AdventureRuntime extends Core.AdventureRuntime {
       }
       // A broad player action/choice cannot select every authored branch.
       if(!ev.trigger.target&&explicitTypes.has(ev.trigger.type)&&!explicitId)return false;
+      // Initiative is not a combat outcome, even when the native host resolved the roll.
+      if(ev.trigger.type==='RULE_RESULT'&&norm(incoming.ruleResult?.outcome).toUpperCase()==='COMBAT_READY')return false;
       // Legacy rule-result beats without their own resolver need explicit successful host evidence.
       if(ev.trigger.type==='RULE_RESULT'&&!list(ev.ruleActions).length){
         const r=incoming.ruleResult;
@@ -121,7 +123,7 @@ export class AdventureRuntime extends Core.AdventureRuntime {
       if(once)inFlight.add(ev.id);
       try{
       const ruleResults=await this.resolveRuleActions(ev.ruleActions,{event:ev,context:{...context,event}});
-      const requiredBlocked=ruleResults.some((r,index)=>list(ev.ruleActions)[index]?.required!==false&&(r?.ok!==true||r?.resolved!==true||r?.blocked===true||r?.passed===false||r?.success===false));
+      const requiredBlocked=ruleResults.some((r,index)=>list(ev.ruleActions)[index]?.required!==false&&(r?.ok!==true||r?.resolved!==true||r?.blocked===true||r?.passed===false||r?.success===false||(ev.trigger.type==='RULE_RESULT'&&norm(r?.outcome).toUpperCase()==='COMBAT_READY')));
       if(requiredBlocked){results.push({eventId:ev.id,repeatPolicy:policy,ruleActions:clone(ev.ruleActions||[]),ruleResults,blockedByRules:true,applied:[],events:[]});this.persist();continue}
       // A different branch may have completed while the resolver was awaiting a result.
       if(this.state!==state||!this.conditionEngine.all(ev.prerequisites,this.state,{...context,event}))continue;

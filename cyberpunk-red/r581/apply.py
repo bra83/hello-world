@@ -94,9 +94,11 @@ def apply(root):
     # replacing unrelated packaged adventure content or changing module identity.
     import json
     audited_events = {
-        'tales_red_agents_of_desire': ('prerequisites', ('aod_event_till_death', 'aod_event_charade', 'aod_event_broken_masquerade')),
+        'tales_red_drummer_whale': ('conditions', ('dw_event_complete_standard', 'dw_event_complete_takeover')),
+        'tales_red_popcorn_kibble': ('prerequisites', ('pfk_event_spotlight',)),
+        'tales_red_agents_of_desire': ('prerequisites', ('aod_event_till_death', 'aod_event_charade', 'aod_event_broken_masquerade', 'aod_event_recover_agent')),
         'tales_red_one_red_night': ('conditions', ('orn_event_out_in_light', 'orn_event_bury_past')),
-        'tales_red_stitch_to_wear': ('triggerConditions', ('stw_event_return_suits', 'stw_event_sell_suits')),
+        'tales_red_stitch_to_wear': ('triggerConditions', ('stw_event_return_suits', 'stw_event_sell_suits', 'stw_event_recover_suits')),
         'hope_reborn_devils_cut': ('prerequisites', ('tdc_event_empty', 'tdc_event_full')),
         'tales_red_reaping_reaper': ('triggerConditions', ('rtr_event_stop_broadcast', 'rtr_event_broadcast_succeeds', 'rtr_event_prime_destroyed', 'rtr_event_prime_escaped', 'rtr_event_resolve_success', 'rtr_event_resolve_escape')),
         'tales_red_staying_vigilant': ('triggerConditions', ('sv_event_resolve_nomad_camp', 'sv_event_resolve_lowball', 'sv_event_switch_to_foe', 'sv_event_choose_friend', 'sv_event_choose_foe')),
