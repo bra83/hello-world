@@ -76,6 +76,10 @@ export class AdventureRuntime extends Core.AdventureRuntime {
     const explicitId=norm(incoming.eventId);
     const candidates=list(this.module.events).map(normalizedEvent).filter(ev=>{
       if(explicitId&&ev.id!==explicitId)return false;
+      if(ev.trigger.type==='CLOCK_MAX'){
+        const clock=this.state.activeClockStates?.[incoming.clockId];
+        if(!clock||Number(clock.current)<Number(clock.max)||Number(incoming.threshold)!==Number(clock.max))return false;
+      }
       // A broad player action/choice cannot select every authored branch.
       if(!ev.trigger.target&&explicitTypes.has(ev.trigger.type)&&!explicitId)return false;
       // Legacy rule-result beats without their own resolver need explicit successful host evidence.
@@ -128,7 +132,14 @@ export class AdventureRuntime extends Core.AdventureRuntime {
       for(const chained of out.events)await this.processEvent(chained,{...context,parentEventId:ev.id});
       }finally{if(once)inFlight.delete(ev.id)}
     }
-    this.persist();return results;
+    this.evaluateCompletion(context);return results;
+  }
+
+  async advanceClockAndProcess(id,amount=1,context={}){
+    const out=this.advanceClock(id,amount,context),eventResults=[];
+    for(const event of out.events)eventResults.push(...await this.processEvent(event,context));
+    this.evaluateCompletion(context);
+    return {...out,eventResults};
   }
 
   objective(id){return [...list(this.module.objectives),...list(this.module.quests)].find(row=>row.id===id)||null}
