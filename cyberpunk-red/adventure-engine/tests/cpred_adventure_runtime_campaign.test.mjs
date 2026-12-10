@@ -142,3 +142,37 @@ test('direct and AI consequences cannot reverse or emit repeated objective outco
  assert.deepEqual(failure.applyConsequences([done],{sourceId:'authored:opposite'}),{applied:[],events:[]});
  assert.equal(failure.validateAiIntent({proposedConsequences:[done]}).rejected[0].reason,'OBJECTIVE_ALREADY_FAILED');
 });
+
+
+test('four authored alternate endings remain mutually exclusive after restore and concurrent choices',async()=>{
+ const cases=[
+  {id:'tales_red_agents_of_desire',location:'aod_kodai_conapt',flags:{aod_agent_recovered:true},type:'ON_PLAYER_CHOICE',endings:['aod_event_till_death','aod_event_charade','aod_event_broken_masquerade'],done:'aod_resolution_complete'},
+  {id:'tales_red_one_red_night',flags:{orn_red_knight_identity_known:true},type:'PLAYER_CHOICE',endings:['orn_event_out_in_light','orn_event_bury_past'],done:'orn_resolution_complete'},
+  {id:'tales_red_stitch_to_wear',location:'stw_denouement',flags:{stw_suits_recovered:true},type:'CHOICE',endings:['stw_event_return_suits','stw_event_sell_suits'],done:'stw_resolution_complete'},
+  {id:'hope_reborn_devils_cut',location:'tdc_forlorn_hope',flags:{tdc_heist_failed:true,tdc_heist_succeeded:true},type:'ON_FLAG',endings:['tdc_event_empty','tdc_event_full'],targets:['tdc_resolve_empty','tdc_resolve_full'],done:'tdc_resolution_reached'}
+ ];
+ for(const c of cases){
+  const event=i=>({type:c.type,eventId:c.endings[i],...(c.targets?{flag:c.targets[i]}:{})});
+  const setup=async()=>{
+   const rt=new AdventureRuntime(get(c.id),{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+   if(c.location)await rt.enterLocation(c.location);
+   Object.assign(rt.state.flags,c.flags);
+   return rt;
+  };
+  for(let i=0;i<c.endings.length;i++){
+   const rt=await setup();
+   assert.equal((await rt.processEvent(event(i),{source:'host'})).length,1,c.id+': '+c.endings[i]);
+   assert.equal(rt.state.flags[c.done],true);
+   const reopened=new AdventureRuntime(get(c.id),{rng,state:rt.snapshot()});
+   const before=reopened.snapshot();
+   for(let k=0;k<c.endings.length;k++)assert.deepEqual(await reopened.processEvent(event(k),{source:'host'}),[]);
+   assert.deepEqual(reopened.state.flags,before.flags);
+   assert.deepEqual(reopened.state.inventoryChanges,before.inventoryChanges);
+   assert.deepEqual(reopened.state.history,before.history);
+  }
+  const race=await setup();
+  const results=await Promise.all(c.endings.map((_,i)=>race.processEvent(event(i),{source:'host'})));
+  assert.equal(results.flat().length,1,c.id+': concurrent endings');
+  assert.equal(race.state.triggeredEventIds.filter(id=>c.endings.includes(id)).length,1);
+ }
+});
