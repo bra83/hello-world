@@ -262,7 +262,7 @@ export class AdventureClockManager {
   initialize(state){
     for(const clock of list(this.module.clocks)){
       if(!state.activeClockStates[clock.id]){
-        state.activeClockStates[clock.id]={current:Number(clock.current||0),max:Number(clock.max||1),thresholdsTriggered:[],updatedAt:nowIso()};
+        state.activeClockStates[clock.id]={current:Number(clock.current??clock.initial??0),max:Number(clock.max||1),thresholdsTriggered:[],updatedAt:nowIso()};
       }
     }
     return state;
@@ -273,7 +273,8 @@ export class AdventureClockManager {
     const row=state.activeClockStates[clockId]||{current:0,max:Number(def.max||1),thresholdsTriggered:[],updatedAt:nowIso()};
     const before=Number(row.current||0),max=Number(row.max||def.max||1);
     row.current=Math.max(0,Math.min(max,before+Number(delta||0))); row.updatedAt=nowIso();
-    const crossed=list(def.thresholds).map(Number).filter(t=>before<t&&row.current>=t&&!row.thresholdsTriggered.includes(t));
+    const thresholds=[...new Set([...list(def.thresholds).map(Number),...(list(def.onMax).length||list(def.onComplete).length?[max]:[])])].sort((a,b)=>a-b);
+    const crossed=thresholds.filter(t=>before<t&&row.current>=t&&!row.thresholdsTriggered.includes(t));
     row.thresholdsTriggered=[...new Set([...row.thresholdsTriggered,...crossed])];
     state.activeClockStates[clockId]=row;
     return crossed;
@@ -303,6 +304,10 @@ export class AdventureConsequenceEngine {
         const delta=Math.abs(Number(c.value||1))*(type===ConsequenceType.REGRESS_CLOCK?-1:1);
         const crossed=clocks.change(state,target,delta);
         crossed.forEach(threshold=>events.push({type:TriggerType.ON_CLOCK_THRESHOLD,clockId:target,threshold}));
+        const def=idMap(module.clocks).get(target);
+        if(crossed.includes(Number(state.activeClockStates[target].max))&&(list(def?.onMax).length||list(def?.onComplete).length)){
+          events.push({type:'CLOCK_MAX',clockId:target,threshold:Number(state.activeClockStates[target].max)});
+        }
         break;
       }
       case ConsequenceType.MOVE_NPC:
@@ -355,7 +360,7 @@ export class AdventureConsequenceEngine {
         if(this.worldAdapter?.applyAdventureWorldChange)this.worldAdapter.applyAdventureWorldChange({target,value:c.value,reason:c.reason,sourceId}); break;
       case 'ADD_HISTORY': // Authored Street Stories alias, same durable history semantics.
       case ConsequenceType.APPEND_HISTORY:
-        state.history.push({...obj(c.value),timestamp:c.timestamp||nowIso(),sourceId:sourceId||c.sourceId||null}); break;
+        state.history.push({...obj(c.value),...(typeof c.value==='string'?{summary:c.value}:{}),...(target?{target}:{}),timestamp:c.timestamp||nowIso(),sourceId:sourceId||c.sourceId||null}); break;
       default: throw new AdventureError('UNKNOWN_CONSEQUENCE','Unsupported consequence '+type,c);
     }
     if(key)state.appliedConsequenceKeys.push(key);
@@ -516,7 +521,14 @@ export class AdventureRuntime {
     list(consequences).forEach((c,index)=>{
       const key=(idempotencyPrefix||sourceId||'consequence')+':'+index+':'+norm(c?.idempotencyKey||'');
       const out=this.consequenceEngine.apply(this.state,c,{module:this.module,sourceId,idempotencyKey:key,context});
-      if(out.applied){applied.push(deepClone(c));events.push(...out.events);this.state.campaignConsequences.push({type:c.type,target:c.target??null,value:deepClone(c.value),reason:c.reason||null,sourceId,timestamp:nowIso()})}
+      if(out.applied){applied.push(deepClone(c));events.push(...out.events);this.state.campaignConsequences.push({type:c.type,target:c.target??null,value:deepClone(c.value),reason:c.reason||null,sourceId,timestamp:nowIso()});
+        for(const e of out.events.filter(e=>e.type==='CLOCK_MAX')){
+          const def=idMap(this.module.clocks).get(e.clockId);
+          const hooks=[...list(def?.onMax),...list(def?.onComplete)];
+          const hookOut=this.applyConsequences(hooks,{sourceId:'clock-max:'+e.clockId,idempotencyPrefix:'clock-max:'+e.clockId,context:{...context,event:e}});
+          applied.push(...hookOut.applied);events.push(...hookOut.events);
+        }
+      }
     });
     this.persist();
     return {applied,events};
@@ -649,8 +661,8 @@ export class AdventureRuntime {
 
   evaluateCompletion(context={}){
     this.requireState();
-    const complete=list(this.module.completionConditions);
-    const fail=list(this.module.failureConditions);
+    const complete=list(this.module.completionConditions??this.module.completion?.successConditions);
+    const fail=list(this.module.failureConditions??this.module.completion?.failureConditions);
     if(fail.length&&this.conditionEngine.all(fail,this.state,context))this.state.status=AdventureStatus.FAILED;
     else if(complete.length&&this.conditionEngine.all(complete,this.state,context))this.state.status=AdventureStatus.COMPLETED;
     this.persist();return this.state.status;
