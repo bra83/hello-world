@@ -333,7 +333,13 @@ async function playAuthoredPath(id,steps,verify){
   const result=await rt.processEvent(event,{source:'host'});
   assert.equal(result.length,1,step.id);assert.equal(result[0].blockedByRules,false,step.id);
   rt=new AdventureRuntime(m,{rng,rulesAdapter:adapter,persistence,state:migrateAdventureState(stored,m)});
-  assert.equal(rt.state.triggeredEventIds.includes(step.id),true,step.id);
+  const repeat=ev.repeatPolicy==='REPEATABLE'||ev.repeatable===true||ev.once===false;
+  if(!repeat)assert.equal(rt.state.triggeredEventIds.includes(step.id),true,step.id);
+  else assert.equal(rt.state.triggeredEventIds.includes(step.id),false,step.id);
+  for(const effect of ev.consequences||[]){
+   if(effect.type==='SET_FLAG')assert.deepEqual(rt.state.flags[effect.target],effect.value,step.id+': '+effect.target);
+  }
+  for(const effect of result[0].applied||[])assert.ok(rt.state.campaignConsequences.some(x=>x.sourceId==='event:'+step.id&&x.type===effect.type&&x.target===(effect.target??null)),step.id+': persisted consequence');
  }
  await verify(rt,hostCalls);
  assert.equal(rt.state.status,'COMPLETED',id);
@@ -421,4 +427,26 @@ test('native COMBAT_READY receipt cannot complete Red Knight defeat or reveal id
  assert.equal(result[0]?.blockedByRules,true);
  assert.notEqual(rt.state.flags.orn_red_knight_defeated,true);
  assert.deepEqual(await rt.processEvent({type:'PLAYER_ACTION',eventId:'orn_event_reveal_identity'},{source:'host'}),[]);
+});
+
+test('Drummer and the Whale plays return with cargo, return without cargo and submarine takeover with reopens',async()=>{
+ for(const ending of ['cargo','empty','takeover']){
+  await playAuthoredPath('tales_red_drummer_whale',[
+   {id:'dw_event_complete_standard',denied:true},
+   {id:'dw_event_accept_job'},{id:'dw_event_find_container',hostResult:true},
+   {id:'dw_event_begin_dive'},{id:'dw_event_rov_navigation',hostResult:true},
+   {id:'dw_event_discover_militech'},
+   ...(ending==='empty'?[]:[{id:'dw_event_recover_container'}]),
+   {id:'dw_event_board_macdonnelson'},
+   ...(ending==='takeover'?[{id:'dw_event_attempt_takeover'},{id:'dw_event_takeover_success',hostResult:true},{id:'dw_event_complete_takeover'}]:
+    [{id:ending==='cargo'?'dw_event_return_with_container':'dw_event_return_without_container'},{id:'dw_event_complete_standard'}])
+  ],async rt=>{
+   assert.equal(rt.state.flags.dw_container_recovered,ending!=='empty');
+   assert.equal(rt.state.flags.dw_submarine_taken,ending==='takeover');
+   assert.equal(rt.state.flags.dw_fife_sub_reached,ending!=='takeover');
+   assert.equal((await rt.completeObjective('dw_obj_trace_signal')).blocked,false);
+   assert.equal(rt.state.flags.dw_mission_complete,true);
+   assert.deepEqual(await rt.processEvent({type:'SCENE_RESOLUTION',eventId:'dw_event_complete_standard'},{source:'host'}),[]);
+  });
+ }
 });
