@@ -97,6 +97,17 @@ def apply(root):
             if not isinstance(existing, list):
                 raise RuntimeError(f'Invalid packaged prerequisite list: {event_id}')
             dst[0][field] = existing + [guard for guard in src[0][field] if guard not in existing]
+        if module_id == 'tales_red_reaping_reaper':
+            src_clock = [x for x in reviewed['clocks'] if x.get('id') == 'rtr_clock_broadcast']
+            dst_clock = [x for x in packaged['clocks'] if x.get('id') == 'rtr_clock_broadcast']
+            if len(src_clock) != 1 or len(dst_clock) != 1:
+                raise RuntimeError('Broadcast clock identity mismatch')
+            src_hook = [x for x in src_clock[0]['onMax'] if x.get('target') == 'rtr_broadcast_succeeded']
+            dst_hook = [x for x in dst_clock[0]['onMax'] if x.get('target') == 'rtr_broadcast_succeeded']
+            if len(src_hook) != 1 or len(dst_hook) != 1:
+                raise RuntimeError('Broadcast clock hook mismatch')
+            existing = dst_hook[0].get('conditions', [])
+            dst_hook[0]['conditions'] = existing + [g for g in src_hook[0]['conditions'] if g not in existing]
         target.write_text(json.dumps(packaged, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         print(f'Campaign audited event prerequisites copied: {name} ({len(event_ids)} events)')
 
