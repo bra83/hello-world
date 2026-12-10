@@ -1,0 +1,16 @@
+# Retomada pós-B16 — proteção de objetivos
+
+Escopo: branch audit/cpred-r584-campaign-20261208; não substitui a matriz B16 de 131 itens. Sem nova homologação física.
+
+| Alteração | Evidência | Nível |
+|---|---|---|
+| Bloqueio de resolução concorrente de evento único e retry após falha | [fa0532ba](https://github.com/bra83/hello-world/commit/fa0532ba74234ed388389569c9d560a72abc7f1e), [29faaedd](https://github.com/bra83/hello-world/commit/29faaedd1414dd61ceda9e0359c909b8f24031bc), [run 48429306135](https://github.com/bra83/hello-world/actions/runs/48429306135) | regressão fonte aprovada 342/342 JS |
+| Comandos de objetivo impedem desfecho oposto após restore (Red Chrome Cargo) | [ecd6ef43](https://github.com/bra83/hello-world/commit/ecd6ef43b753155510355ef3150044e94abc90fa), [287516fb](https://github.com/bra83/hello-world/commit/287516fb99b4345b51f906f23d0a00c8f53805e1), [run 48446577072](https://github.com/bra83/hello-world/actions/runs/48446577072) | regressão fonte aprovada 343/343 JS, 341 JVM, 2 atlas; overlays verificados |
+| Camada de consequências e intenção IA rejeita desfechos opostos e não emite eventos terminais repetidos | [c4c37a11](https://github.com/bra83/hello-world/commit/c4c37a11ae145f19e0d7a5c23f3fce7fdebe39e5), [b326c830](https://github.com/bra83/hello-world/commit/b326c830dc8902ef439d31609b5912aab762627c), [run 48449189314](https://github.com/bra83/hello-world/actions/runs/48449189314) | código e teste publicados; CI pendente na consulta |
+
+## Pendências
+- Consolidar estes resultados na matriz original; caminho da matriz B16 ainda não localizado pelo conector. Não alterar contagem de itens homologados sem evidência.
+- Exercitar percursos reais das 18 aventuras, incluindo consequências, recompensas, falhas, bridge e interface; testes focalizados não são partidas completas.
+- NET Single Shot: topologias exigem fontes verificadas; não inventar. Completar combate, cyberware, terapia, IP e multiclasse, mestre, diário, atlas, companheiros, dados, áudio e TTS/Gemini, independência RAG e restauração conforme matriz.
+- APK/emulador/assinatura compatível/Galaxy A57: não validados nesta rodada. Não recomendar campanha definitiva ainda.
+- Publicação via Contents API com SHA de blob verificado; conector não expõe tree SHA na consulta de commit. Sem force push/reset. Revalidar HEAD antes de editar.
