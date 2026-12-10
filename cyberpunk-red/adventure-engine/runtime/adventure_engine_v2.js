@@ -133,6 +133,8 @@ export class AdventureRuntime extends Core.AdventureRuntime {
 
   async completeObjective(id,context={}){
     const objective=this.objective(id);if(!objective)throw new Core.AdventureError('OBJECTIVE_NOT_FOUND','Unknown objective '+id);
+    this.requireState();
+    if(this.state.failedObjectiveIds.includes(id))return {applied:[],events:[],blocked:true,reason:'OBJECTIVE_ALREADY_FAILED'};
     if(list(objective.successConditions).length&&!this.conditionEngine.all(objective.successConditions,this.state,context))return {applied:[],events:[],blocked:true,reason:'SUCCESS_CONDITIONS_NOT_MET'};
     const primary=this.applyConsequences([{type:'COMPLETE_OBJECTIVE',target:id}],{sourceId:'objective:'+id,idempotencyPrefix:'objective-complete:'+id,context});
     const follow=this.applyConsequences(objective.consequencesSuccess,{sourceId:'objective:'+id+':success',idempotencyPrefix:'objective-success:'+id,context});
@@ -142,6 +144,8 @@ export class AdventureRuntime extends Core.AdventureRuntime {
 
   async failObjective(id,context={}){
     const objective=this.objective(id);if(!objective)throw new Core.AdventureError('OBJECTIVE_NOT_FOUND','Unknown objective '+id);
+    this.requireState();
+    if(this.state.completedObjectiveIds.includes(id))return {applied:[],events:[],blocked:true,reason:'OBJECTIVE_ALREADY_COMPLETED'};
     if(list(objective.failureConditions).length&&!this.conditionEngine.all(objective.failureConditions,this.state,context))return {applied:[],events:[],blocked:true,reason:'FAILURE_CONDITIONS_NOT_MET'};
     const primary=this.applyConsequences([{type:'FAIL_OBJECTIVE',target:id}],{sourceId:'objective:'+id,idempotencyPrefix:'objective-fail:'+id,context});
     const follow=this.applyConsequences(objective.consequencesFailure,{sourceId:'objective:'+id+':failure',idempotencyPrefix:'objective-failure:'+id,context});
