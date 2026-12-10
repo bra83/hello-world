@@ -90,3 +90,24 @@ test('concurrent one-shot event resolves a rule once and allows retry after bloc
  assert.deepEqual(await rt.processEvent({type:'AUTHORED_EVENT',eventId:ev.id}),[]);
  assert.equal(calls,2);
 });
+
+
+test('terminal objective commands cannot grant opposite outcomes after save and reload',async()=>{
+ const m=get('red_chrome_cargo'),id='rcc_obj_recover_cargo';
+ const failed=new AdventureRuntime(m,{rng});await failed.start({mode:'OFFICIAL_ADVENTURE'});
+ assert.equal((await failed.failObjective(id)).blocked,false);
+ const restoredFailure=new AdventureRuntime(m,{rng,state:failed.snapshot()});
+ restoredFailure.state.flags.rcc_cargo_delivered=true;
+ const before=restoredFailure.snapshot();
+ assert.equal((await restoredFailure.completeObjective(id)).reason,'OBJECTIVE_ALREADY_FAILED');
+ assert.deepEqual(restoredFailure.snapshot(),before);
+ assert.notEqual(restoredFailure.state.flags.rcc_paid,true);
+ const success=new AdventureRuntime(m,{rng});await success.start({mode:'OFFICIAL_ADVENTURE'});
+ success.state.flags.rcc_cargo_delivered=true;
+ assert.equal((await success.completeObjective(id)).blocked,false);
+ assert.equal(success.state.flags.rcc_paid,true);
+ const restoredSuccess=new AdventureRuntime(m,{rng,state:success.snapshot()});
+ const beforeFail=restoredSuccess.snapshot();
+ assert.equal((await restoredSuccess.failObjective(id)).reason,'OBJECTIVE_ALREADY_COMPLETED');
+ assert.deepEqual(restoredSuccess.snapshot(),beforeFail);
+});
