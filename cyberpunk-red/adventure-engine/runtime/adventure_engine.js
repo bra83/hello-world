@@ -326,12 +326,14 @@ export class AdventureConsequenceEngine {
       case ConsequenceType.ADD_RUMOR:
         if(!state.knownRumorIds.includes(target))state.knownRumorIds.push(target); break;
       case ConsequenceType.COMPLETE_OBJECTIVE:
-        if(!state.completedObjectiveIds.includes(target))state.completedObjectiveIds.push(target);
-        state.failedObjectiveIds=state.failedObjectiveIds.filter(id=>id!==target);
+        if(state.failedObjectiveIds.includes(target))return {state,applied:false,blocked:true,reason:'OBJECTIVE_ALREADY_FAILED',events:[]};
+        if(state.completedObjectiveIds.includes(target))return {state,applied:false,idempotent:true,events:[]};
+        state.completedObjectiveIds.push(target);
         events.push({type:TriggerType.ON_OBJECTIVE_COMPLETED,objectiveId:target}); break;
       case ConsequenceType.FAIL_OBJECTIVE:
-        if(!state.failedObjectiveIds.includes(target))state.failedObjectiveIds.push(target);
-        state.completedObjectiveIds=state.completedObjectiveIds.filter(id=>id!==target);
+        if(state.completedObjectiveIds.includes(target))return {state,applied:false,blocked:true,reason:'OBJECTIVE_ALREADY_COMPLETED',events:[]};
+        if(state.failedObjectiveIds.includes(target))return {state,applied:false,idempotent:true,events:[]};
+        state.failedObjectiveIds.push(target);
         events.push({type:TriggerType.ON_OBJECTIVE_FAILED,objectiveId:target}); break;
       case ConsequenceType.ADD_ITEM:
         state.inventoryChanges[target]=Number(state.inventoryChanges[target]||0)+Number(c.value??1);
@@ -613,6 +615,7 @@ export class AdventureRuntime {
 
   validateAiIntent(intent){
     this.requireState();const i=obj(intent),accepted=[],rejected=[];
+    const proposedObjectiveOutcomes=new Map();
     for(const c of list(i.proposedConsequences)){
       const type=norm(c?.type).toUpperCase();
       if(!Object.values(ConsequenceType).includes(type)){rejected.push({consequence:c,reason:'UNKNOWN_TYPE'});continue}
@@ -623,8 +626,14 @@ export class AdventureRuntime {
       if([ConsequenceType.COMPLETE_OBJECTIVE,ConsequenceType.FAIL_OBJECTIVE].includes(type)){
         const objective=idMap([...list(this.module.objectives),...list(this.module.quests)]).get(norm(c.target));
         if(!objective){rejected.push({consequence:c,reason:'OBJECTIVE_UNKNOWN'});continue}
-        const conditions=type===ConsequenceType.COMPLETE_OBJECTIVE?objective.successConditions:objective.failureConditions;
+        const target=norm(c.target);
+        const complete=type===ConsequenceType.COMPLETE_OBJECTIVE;
+        const opposite=complete?this.state.failedObjectiveIds:this.state.completedObjectiveIds;
+        if(opposite.includes(target)){rejected.push({consequence:c,reason:complete?'OBJECTIVE_ALREADY_FAILED':'OBJECTIVE_ALREADY_COMPLETED'});continue}
+        if(proposedObjectiveOutcomes.has(target)&&proposedObjectiveOutcomes.get(target)!==type){rejected.push({consequence:c,reason:'CONFLICTING_OBJECTIVE_OUTCOMES'});continue}
+        const conditions=complete?objective.successConditions:objective.failureConditions;
         if(list(conditions).length&&!this.conditionEngine.all(conditions,this.state,{source:'ai'})){rejected.push({consequence:c,reason:'OBJECTIVE_CONDITION_NOT_MET'});continue}
+        proposedObjectiveOutcomes.set(target,type);
       }
       if(type===ConsequenceType.KILL_NPC){rejected.push({consequence:c,reason:'RULES_ENGINE_REQUIRED'});continue}
       accepted.push(c);
