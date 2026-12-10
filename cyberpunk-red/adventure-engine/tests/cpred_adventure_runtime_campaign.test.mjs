@@ -283,3 +283,27 @@ test('host day pulses persist Stitch deadline once, serialize concurrent deliver
  assert.equal(character.campaignState.adventureState.history.filter(x=>x.summary?.includes('Three-day recovery deadline')).length,1);
  assert.equal(saves,3);
 });
+
+test('five legacy Street Stories close persistent adventure status only after their authored resolutions',async()=>{
+ const cases=[
+  {id:'tales_red_drummer_whale',flags:{dw_fife_sub_reached:true},event:{type:'SCENE_RESOLUTION',eventId:'dw_event_complete_standard'}},
+  {id:'tales_red_stitch_to_wear',location:'stw_denouement',flags:{stw_suits_recovered:true},event:{type:'CHOICE',eventId:'stw_event_return_suits'}},
+  {id:'tales_red_reaping_reaper',location:'rtr_resolution',flags:{rtr_prime_destroyed:true},event:{type:'STATE',eventId:'rtr_event_resolve_success'}},
+  {id:'tales_red_staying_vigilant',flags:{sv_nomad_camp_reached:true,sv_side_friend:true},event:{type:'AUTHORED_EVENT',eventId:'sv_event_resolve_nomad_camp'}},
+  {id:'tales_red_one_red_night',flags:{orn_red_knight_identity_known:true},event:{type:'PLAYER_CHOICE',eventId:'orn_event_out_in_light'}}
+ ];
+ for(const c of cases){
+  const m=get(c.id),rt=new AdventureRuntime(m,{rng});
+  await rt.start({mode:'OFFICIAL_ADVENTURE'});
+  if(c.location)await rt.enterLocation(c.location);
+  assert.equal(rt.state.status,'ACTIVE',c.id);
+  assert.deepEqual(await rt.processEvent(c.event,{source:'host'}),[],c.id);
+  assert.equal(rt.state.status,'ACTIVE',c.id);
+  Object.assign(rt.state.flags,c.flags);
+  assert.equal((await rt.processEvent(c.event,{source:'host'})).length,1,c.id);
+  assert.equal(rt.state.status,'COMPLETED',c.id);
+  const restored=new AdventureRuntime(m,{rng,state:rt.snapshot()});
+  assert.equal(restored.state.status,'COMPLETED',c.id);
+  assert.deepEqual(await restored.processEvent(c.event,{source:'host'}),[],c.id);
+ }
+});

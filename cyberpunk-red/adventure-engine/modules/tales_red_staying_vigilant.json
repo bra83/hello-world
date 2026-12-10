@@ -68,5 +68,6 @@
   "mapIntegration":{"enabled":true,"locationIds":["sv_afterlife","sv_tent_city","sv_back_alleys","sv_warehouse","sv_friend_foe","sv_hot_zone_chase","sv_nomad_camp"]},
   "aiContextPolicy":{"forbidUnrevealedSecrets":true,"forbidStateMutation":true,"forbidInventedRolls":true,"forbidForcedPlayerChoices":true,"narrationOnly":true},
   "savePolicy":{"persistent":true,"saveFlags":true,"saveObjectives":true,"saveClues":true,"saveSecrets":true,"saveHistory":true,"saveBranchChoices":true},
-  "validators":["REFERENTIAL_INTEGRITY","SECRET_VISIBILITY","PLAYER_AGENCY","RULES_AUTHORITY","BRANCH_REACHABILITY","PERSISTENCE_ROUNDTRIP"]
+  "validators":["REFERENTIAL_INTEGRITY","SECRET_VISIBILITY","PLAYER_AGENCY","RULES_AUTHORITY","BRANCH_REACHABILITY","PERSISTENCE_ROUNDTRIP"],
+  "completionConditions": [{"type":"FLAG_EQUALS","key":"sv_resolution_complete","value":true}]
 }

@@ -78,5 +78,6 @@
   "worldDependencies":[{"capability":"LOCATION_STATE"},{"capability":"NPC_PERSISTENCE"},{"capability":"TIME"}],
   "aiContextPolicy":{"allowPublicBackground":true,"allowCurrentScene":true,"allowDiscoveredClues":true,"allowRevealedSecrets":true,"forbidUnrevealedSecrets":true,"forbidInventedMechanicalOutcomes":true,"notes":"AI narrates established state only. It may not auto-pass checks, choose Renzer alliance, erase a successful broadcast, destroy Prime, or convert Reaper Unreaped into victory."},
   "savePolicy":{"persistFlags":true,"persistClues":true,"persistSecrets":true,"persistObjectives":true,"persistClocks":true,"persistHistory":true,"persistNpcState":true,"persistCurrentScene":true},
-  "validation":{"requiredIdsUnique":true,"referencesMustResolve":true,"startingSceneMustExist":true,"startingLocationMustExist":true,"sourceReferencesRequired":true}
+  "validation":{"requiredIdsUnique":true,"referencesMustResolve":true,"startingSceneMustExist":true,"startingLocationMustExist":true,"sourceReferencesRequired":true},
+  "completionConditions": [{"type":"FLAG_EQUALS","key":"rtr_resolution_complete","value":true}]
 }

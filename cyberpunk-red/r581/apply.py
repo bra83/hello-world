@@ -137,6 +137,30 @@ def apply(root):
         target.write_text(json.dumps(packaged, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         print(f'Campaign audited event prerequisites copied: {name} ({len(event_ids)} events)')
 
+    # Legacy Street Stories already contain explicit final resolution flags.
+    # Copy only the declared completion contract, retaining all Android module data.
+    completion_modules = (
+        'tales_red_drummer_whale', 'tales_red_stitch_to_wear',
+        'tales_red_reaping_reaper', 'tales_red_staying_vigilant',
+        'tales_red_one_red_night',
+    )
+    for module_id in completion_modules:
+        name = module_id + '.json'
+        targets = list(app.parent.rglob(name))
+        if len(targets) != 1:
+            raise RuntimeError(f'Expected one packaged completion module {name}, found {len(targets)}')
+        target = targets[0]
+        reviewed = json.loads((here.parent / 'adventure-engine' / 'modules' / name).read_text(encoding='utf-8'))
+        packaged = json.loads(target.read_text(encoding='utf-8'))
+        if packaged.get('id') != module_id or reviewed.get('id') != module_id:
+            raise RuntimeError(f'Completion module identity mismatch: {name}')
+        contract = reviewed['completionConditions']
+        if packaged.get('completionConditions') not in (None, [], contract) or packaged.get('completion'):
+            raise RuntimeError(f'Packaged completion contract differs: {name}')
+        packaged['completionConditions'] = contract
+        target.write_text(json.dumps(packaged, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        print(f'Campaign audited completion contract copied: {name}')
+
     # 3. Update index.html build version
     idx = app / 'index.html'
     if idx.exists():

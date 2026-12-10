@@ -57,5 +57,6 @@
   "clocks":[],"triggers":[],"consequences":[],"scenes":[],
   "aiContextPolicy":{"forbidStateMutation":true,"forbidSecretLeakage":true,"forbidForcedPlayerChoices":true,"forbidInventedRolls":true,"forbidRulesOverride":true,"narrationOnly":true},
   "validators":{"requireUniqueIds":true,"requireValidReferences":true,"requireRulesAuthorityForMechanics":true,"requireSealedSecrets":true,"requirePlayerOwnedResolution":true},
-  "integration":{"rulesEngine":"AUTHORITATIVE","worldEngine":"PERSIST_CONSEQUENCES","map":"LOCATION_STATE","saveLoad":"FULL_STATE","ai":"READ_ONLY_CONTEXT"}
+  "integration":{"rulesEngine":"AUTHORITATIVE","worldEngine":"PERSIST_CONSEQUENCES","map":"LOCATION_STATE","saveLoad":"FULL_STATE","ai":"READ_ONLY_CONTEXT"},
+  "completionConditions": [{"type":"FLAG_EQUALS","key":"orn_resolution_complete","value":true}]
 }
