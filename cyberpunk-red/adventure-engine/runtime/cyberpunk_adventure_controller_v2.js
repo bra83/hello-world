@@ -73,6 +73,50 @@ export class CyberpunkAdventureController extends BaseController {
   theJacketResolveDowntime(opts={}){return this.theJacket.resolveDowntime(opts)}
   theJacketResolveEconomy(request,opts={}){return this.theJacket.resolveEconomy(request,opts)}
 
+  // BEGIN CPRED AUDITED WORLD CLOCK BRIDGE
+  // Serialize host notifications: runtime() restores a fresh snapshot per call.
+  notify(type,payload={}){
+    const character=this.character();
+    const run=async()=>{
+      if(!character||this.character()!==character)return [];
+      if(type!=='ON_DAY_CHANGED')return super.notify(type,payload);
+      const rt=this.runtime(character);
+      if(!rt)return [];
+      const clocks=(rt.module.clocks||[]).filter(x=>x.advancePolicy==='WORLD_TIME_DAYS');
+      if(!clocks.length)return super.notify(type,payload);
+      const day=Number(payload.day),beforeDay=Number(payload.beforeDay);
+      if(!Number.isSafeInteger(day)||!Number.isSafeInteger(beforeDay)||beforeDay<0||day<=beforeDay)return [];
+      const key='runtime:world_day_clock';
+      const stored=rt.state.flags[key],startDay=rt.state.startSnapshot?.world?.worldClock?.day;
+      const baseline=Number.isSafeInteger(stored)?stored:(Number.isSafeInteger(startDay)?startDay:beforeDay);
+      if(day<=baseline)return [];
+      const campaign=this.campaign(character),previous=clone(campaign.adventureState),previousWorld=clone(campaign.adventureWorldChanges);
+      const rows=[];
+      try{
+        for(const clock of clocks){
+          const out=await rt.advanceClockAndProcess(clock.id,day-baseline,{source:'host',worldClock:{day}});
+          rows.push(...out.eventResults);
+        }
+        rows.push(...await rt.processEvent({type,...payload},{source:'host'}));
+        rt.state.flags[key]=day;
+        rt.persist();
+        if(typeof this.saveCharacter!=='function')throw new Error('ADVENTURE_CLOCK_SAVE_UNAVAILABLE');
+        const receipt=await this.saveCharacter(character);
+        if(!receipt||receipt.ok!==true||receipt.blocked===true)throw new Error('ADVENTURE_CLOCK_SAVE_FAILED');
+        return rows;
+      }catch(error){
+        campaign.adventureState=previous;
+        if(previousWorld==null)delete campaign.adventureWorldChanges;
+        else campaign.adventureWorldChanges=previousWorld;
+        throw error;
+      }
+    };
+    const pending=(this.hostNotificationQueue||Promise.resolve()).then(run);
+    this.hostNotificationQueue=pending.catch(()=>{});
+    return pending;
+  }
+  // END CPRED AUDITED WORLD CLOCK BRIDGE
+
   runtime(c=this.character()){
     const raw=this.persistedState(c);if(!raw?.adventureId||!this.registry.has(raw.adventureId))return null;
     const module=this.registry.get(raw.adventureId),state=migrateAdventureState(raw,module);

@@ -14,3 +14,12 @@ Escopo: branch audit/cpred-r584-campaign-20261208; não substitui a matriz B16 d
 - NET Single Shot: topologias exigem fontes verificadas; não inventar. Completar combate, cyberware, terapia, IP e multiclasse, mestre, diário, atlas, companheiros, dados, áudio e TTS/Gemini, independência RAG e restauração conforme matriz.
 - APK/emulador/assinatura compatível/Galaxy A57: não validados nesta rodada. Não recomendar campanha definitiva ainda.
 - Publicação via Contents API com SHA de blob verificado; conector não expõe tree SHA na consulta de commit. Sem force push/reset. Revalidar HEAD antes de editar.
+
+## Blocos posteriores — evidência verificada
+
+- [Run 48449266049](https://github.com/bra83/hello-world/actions/runs/48449266049), SHA `8a979868`: 344 JS; camada de consequências/IA aprovada (run anterior cancelado).
+- [Run 48449644671](https://github.com/bra83/hello-world/actions/runs/48449644671), SHA `080f6ee1`: 345 JS; nove finais alternativos em quatro módulos.
+- [Run 48452388477](https://github.com/bra83/hello-world/actions/runs/48452388477), SHA `03875bee`: 347 JS; 29 eventos revisados de oito módulos incorporados ao overlay.
+- [Run 48464452941](https://github.com/bra83/hello-world/actions/runs/48464452941), SHA `08e1bc19`: 350/350 JS, 341 JVM, 2 atlas, overlay e contratos de fluxo aprovados. Relógios Reaping Reaper/Stitch e conclusão Popcorn testados no motor.
+- Bloco atual: notificação de dias pelo controlador v2, serialização, marcador persistente, rollback de save rejeitado, overlay Android e teste de integração controlador/motor. CI ainda não executada para este bloco. Rodada de combate ainda precisa de produtor host verificado. Não equivale a homologação APK/física.
+- A árvore foi recuperada por Git Data API oficial (`git/ref`, `git/commits`, `git/trees`). A matriz `audit/rules_matrix.csv` localizada tem 83 linhas de dados/registro histórico R581; não confundir com a matriz B16 de 131 requisitos ainda não localizada.

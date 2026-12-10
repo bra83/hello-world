@@ -255,3 +255,31 @@ test('Popcorn Flavored Kibble honors authored nested completion conditions',asyn
  assert.equal(rt.state.flags.pfk_mission_complete,true);
  assert.equal(rt.state.status,'COMPLETED');
 });
+
+test('host day pulses persist Stitch deadline once, serialize concurrent delivery and retry rejected saves',async()=>{
+ const {CyberpunkAdventureController}=await import('../runtime/cyberpunk_adventure_controller_v2.js');
+ const m=get('tales_red_stitch_to_wear'),seed=new AdventureRuntime(m,{rng});
+ await seed.start({mode:'OFFICIAL_ADVENTURE'});
+ const character={characterId:'audit-pc',campaignState:{adventureState:seed.snapshot()}};
+ let reject=false,saves=0;
+ const controller=new CyberpunkAdventureController({getCharacter:()=>character,saveCharacter:async()=>{
+  saves++;return {ok:!reject};
+ }});
+ controller.registry.register(m);
+ await controller.notify('ON_DAY_CHANGED',{beforeDay:1,day:2});
+ assert.equal(character.campaignState.adventureState.activeClockStates.stw_clock_delivery_deadline.current,1);
+ reject=true;
+ await assert.rejects(controller.notify('ON_DAY_CHANGED',{beforeDay:2,day:3}),/ADVENTURE_CLOCK_SAVE_FAILED/);
+ assert.equal(character.campaignState.adventureState.activeClockStates.stw_clock_delivery_deadline.current,1);
+ reject=false;
+ await Promise.all([controller.notify('ON_DAY_CHANGED',{beforeDay:2,day:4}),controller.notify('ON_DAY_CHANGED',{beforeDay:2,day:4})]);
+ const saved=character.campaignState.adventureState;
+ assert.equal(saved.activeClockStates.stw_clock_delivery_deadline.current,3);
+ assert.equal(saved.flags['runtime:world_day_clock'],4);
+ assert.equal(saved.history.filter(x=>x.summary?.includes('Three-day recovery deadline')).length,1);
+ const resumed=new CyberpunkAdventureController({getCharacter:()=>character,saveCharacter:async()=>({ok:true})});
+ resumed.registry.register(m);
+ await resumed.notify('ON_DAY_CHANGED',{beforeDay:2,day:4});
+ assert.equal(character.campaignState.adventureState.history.filter(x=>x.summary?.includes('Three-day recovery deadline')).length,1);
+ assert.equal(saves,3);
+});

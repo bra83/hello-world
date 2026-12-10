@@ -64,6 +64,32 @@ def apply(root):
         target.write_text(updated, encoding='utf-8')
         print(f'Campaign audited adapter copied: {target.relative_to(app.parent)}')
 
+    # Add the audited day-clock bridge to the packaged controller without
+    # replacing unrelated Android-specific controller methods.
+    controller_name = 'cyberpunk_adventure_controller_v2.js'
+    controller_targets = list(app.parent.rglob(controller_name))
+    if len(controller_targets) != 1:
+        raise RuntimeError(f'Expected one packaged controller, found {len(controller_targets)}')
+    controller_target = controller_targets[0]
+    controller_text = controller_target.read_text(encoding='utf-8')
+    controller_reviewed = (here.parent / 'adventure-engine' / 'runtime' / controller_name).read_text(encoding='utf-8')
+    begin = '  // BEGIN CPRED AUDITED WORLD CLOCK BRIDGE'
+    end = '  // END CPRED AUDITED WORLD CLOCK BRIDGE'
+    if controller_reviewed.count(begin) != 1 or controller_reviewed.count(end) != 1:
+        raise RuntimeError('Reviewed controller bridge markers missing')
+    fragment = controller_reviewed[controller_reviewed.index(begin):controller_reviewed.index(end) + len(end)]
+    if begin not in controller_text:
+        import re
+        anchors = list(re.finditer(r'(?m)^\\s*runtime\\(c\\s*=\\s*this\\.character\\(\\)\\)\\s*\\{', controller_text))
+        if len(anchors) != 1:
+            raise RuntimeError('Packaged controller runtime anchor missing or ambiguous')
+        if re.search(r'(?m)^\\s*(?:async\\s+)?notify\\(type', controller_text):
+            raise RuntimeError('Packaged controller has its own notify override; manual merge required')
+        offset = anchors[0].start()
+        controller_text = controller_text[:offset] + '\\n' + fragment + '\\n' + controller_text[offset:]
+        controller_target.write_text(controller_text, encoding='utf-8')
+    print('Campaign audited day-clock controller bridge installed')
+
     # Copy reviewed authored prerequisites into the pinned Android assets without
     # replacing unrelated packaged adventure content or changing module identity.
     import json
