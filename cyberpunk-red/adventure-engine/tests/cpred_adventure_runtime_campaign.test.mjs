@@ -450,3 +450,64 @@ test('Drummer and the Whale plays return with cargo, return without cargo and su
   });
  }
 });
+
+test('Hope Reborn rejects out-of-order handoff and premature final completion across six mission receipts and reloads',async()=>{
+ const m=get('hope_reborn_campaign');
+ let rt=new AdventureRuntime(m,{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ const flags=['hr_mission_angels_share_complete','hr_mission_real_estate_rumble_complete','hr_mission_welcome_to_the_neighborhood_complete','hr_mission_devils_cut_complete','hr_mission_hopes_calling_complete','hr_mission_ripping_the_ripper_complete'];
+ const missions=['angels_share','real_estate_rumble','welcome_to_the_neighborhood','devils_cut','hopes_calling','ripping_the_ripper'];
+ for(let i=0;i<5;i++){
+  assert.equal(rt.state.flags.hr_current_mission,missions[i]);
+  assert.deepEqual(await rt.processEvent({type:'ON_FLAG',flag:flags[i]},{source:'host'}),[]);
+  const future=flags[Math.min(i+1,4)];
+  if(future!==flags[i]){
+   rt.state.flags[future]=true;
+   assert.deepEqual(await rt.processEvent({type:'ON_FLAG',flag:future},{source:'host'}),[]);
+   delete rt.state.flags[future];
+  }
+  rt.state.flags[flags[i]]=true;
+  assert.equal((await rt.processEvent({type:'ON_FLAG',flag:flags[i]},{source:'host'})).length,1);
+  rt=new AdventureRuntime(m,{rng,state:rt.snapshot()});
+  assert.equal(rt.state.flags.hr_current_mission,missions[i+1]);
+  assert.deepEqual(await rt.processEvent({type:'ON_FLAG',flag:flags[i]},{source:'host'}),[]);
+  assert.equal((await rt.completeObjective('hr_obj_campaign')).blocked,true);
+ }
+ rt.state.flags[flags[5]]=true;
+ assert.equal((await rt.completeObjective('hr_obj_campaign')).blocked,false);
+ assert.equal(rt.state.status,'COMPLETED');
+ assert.equal(new AdventureRuntime(m,{rng,state:rt.snapshot()}).state.status,'COMPLETED');
+});
+test('Staying Vigilant plays both sides and voluntary switch to foe through authored events',async()=>{
+ for(const route of ['friend','foe','switch']){
+  await playAuthoredPath('tales_red_staying_vigilant',[
+   {id:'sv_event_accept_job'},
+   {id:route==='friend'?'sv_event_choose_tent_city':'sv_event_choose_alley'},
+   {id:'sv_event_hardhat_resolved'},{id:'sv_event_learn_nat_truth'},
+   {id:route==='foe'?'sv_event_choose_foe':'sv_event_choose_friend'},
+   ...(route==='switch'?[{id:'sv_event_switch_to_foe'}]:[]),
+   ...(route==='friend'?[{id:'sv_event_chase_escape'},{id:'sv_event_resolve_nomad_camp'}]:[{id:'sv_event_nat_killed'},{id:'sv_event_resolve_lowball'}])
+  ],async rt=>{
+   assert.equal(rt.state.flags.sv_side_friend,route==='friend');
+   assert.equal(rt.state.flags.sv_side_foe,route!=='friend');
+   assert.equal(rt.state.history.filter(x=>x.ending==='NOMAD_CAMP').length,route==='friend'?1:0);
+   assert.equal(rt.state.history.filter(x=>x.ending==='LOWBALL').length,route==='friend'?0:1);
+  });
+ }
+});
+test('Bathed in Red plays four explicit exchange outcomes and rejects broad player trigger without event id',async()=>{
+ const m=get('tales_red_bathed_in_red'),fresh=new AdventureRuntime(m,{rng});await fresh.start();
+ assert.deepEqual(await fresh.processEvent({type:'PLAYER_ACCEPTS_CONTRACT'},{source:'host'}),[]);
+ assert.equal(fresh.state.flags.bir_lilah_job_accepted,false);
+ for(const [choice,ending] of [['dave','home'],['lilah','prickly'],['both','enemy'],['neither','jail']]){
+  await playAuthoredPath('tales_red_bathed_in_red',[
+   {id:'bir_event_ransomware'},{id:'bir_event_reach_home'},{id:'bir_event_learn_dave_truth'},
+   {id:'bir_event_meet_lilah'},{id:'bir_event_accept_lilah_job'},{id:'bir_event_start_exchange'},
+   {id:'bir_event_save_'+choice,...(['dave','lilah'].includes(choice)?{retry:true}:{})},
+   {id:'bir_event_resolve_'+ending}
+  ],async rt=>{
+   for(const key of ['dave','lilah','both','neither'])assert.equal(rt.state.flags['bir_saved_'+key],choice===key);
+   assert.equal(rt.state.flags.bir_part_two_war,choice==='both');
+   assert.equal(rt.state.flags.bir_resolution_complete,true);
+  });
+ }
+});

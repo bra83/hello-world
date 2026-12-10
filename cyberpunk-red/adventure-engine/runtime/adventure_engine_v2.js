@@ -81,7 +81,7 @@ export class AdventureRuntime extends Core.AdventureRuntime {
         if(!clock||Number(clock.current)<Number(clock.max)||Number(incoming.threshold)!==Number(clock.max))return false;
       }
       // A broad player action/choice cannot select every authored branch.
-      if(!ev.trigger.target&&explicitTypes.has(ev.trigger.type)&&!explicitId)return false;
+      if(!ev.trigger.target&&(explicitTypes.has(ev.trigger.type)||ev.trigger.type.startsWith('PLAYER_')||ev.trigger.type==='AUTHORIZED_DISCOVERY')&&!explicitId)return false;
       // Initiative is not a combat outcome, even when the native host resolved the roll.
       if(ev.trigger.type==='RULE_RESULT'&&norm(incoming.ruleResult?.outcome).toUpperCase()==='COMBAT_READY')return false;
       // Legacy rule-result beats without their own resolver need explicit successful host evidence.

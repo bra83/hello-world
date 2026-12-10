@@ -94,6 +94,7 @@ def apply(root):
     # replacing unrelated packaged adventure content or changing module identity.
     import json
     audited_events = {
+        'hope_reborn_campaign': ('prerequisites', ('hr_event_advance_real_estate', 'hr_event_advance_neighborhood', 'hr_event_advance_devils_cut', 'hr_event_advance_hopes_calling', 'hr_event_advance_ripper')),
         'tales_red_drummer_whale': ('conditions', ('dw_event_complete_standard', 'dw_event_complete_takeover')),
         'tales_red_popcorn_kibble': ('prerequisites', ('pfk_event_spotlight',)),
         'tales_red_agents_of_desire': ('prerequisites', ('aod_event_till_death', 'aod_event_charade', 'aod_event_broken_masquerade', 'aod_event_recover_agent')),
@@ -138,6 +139,25 @@ def apply(root):
             dst_hook[0]['conditions'] = existing + [g for g in src_hook[0]['conditions'] if g not in existing]
         target.write_text(json.dumps(packaged, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         print(f'Campaign audited event prerequisites copied: {name} ({len(event_ids)} events)')
+
+    # Preserve the authored campaign spine and require all six ordered handoffs.
+    spine_name = 'hope_reborn_campaign.json'
+    spine_targets = list(app.parent.rglob(spine_name))
+    if len(spine_targets) != 1:
+        raise RuntimeError(f'Expected one campaign spine, found {len(spine_targets)}')
+    spine_target = spine_targets[0]
+    reviewed_spine = json.loads((here.parent / 'adventure-engine' / 'modules' / spine_name).read_text(encoding='utf-8'))
+    packaged_spine = json.loads(spine_target.read_text(encoding='utf-8'))
+    if reviewed_spine.get('id') != 'hope_reborn_campaign' or packaged_spine.get('id') != 'hope_reborn_campaign':
+        raise RuntimeError('Campaign spine identity mismatch')
+    reviewed_obj = [x for x in reviewed_spine['objectives'] if x.get('id') == 'hr_obj_campaign']
+    packaged_obj = [x for x in packaged_spine['objectives'] if x.get('id') == 'hr_obj_campaign']
+    if len(reviewed_obj) != 1 or len(packaged_obj) != 1:
+        raise RuntimeError('Campaign completion objective mismatch')
+    existing = packaged_obj[0].get('successConditions', [])
+    packaged_obj[0]['successConditions'] = existing + [g for g in reviewed_obj[0]['successConditions'] if g not in existing]
+    spine_target.write_text(json.dumps(packaged_spine, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    print('Campaign audited ordered six-mission handoff installed')
 
     # Legacy Street Stories already contain explicit final resolution flags.
     # Copy only the declared completion contract, retaining all Android module data.
