@@ -111,3 +111,34 @@ test('terminal objective commands cannot grant opposite outcomes after save and 
  assert.equal((await restoredSuccess.failObjective(id)).reason,'OBJECTIVE_ALREADY_COMPLETED');
  assert.deepEqual(restoredSuccess.snapshot(),beforeFail);
 });
+
+
+test('direct and AI consequences cannot reverse or emit repeated objective outcomes',async()=>{
+ const m=get('red_chrome_cargo'),id='rcc_obj_recover_cargo';
+ const rt=new AdventureRuntime(m,{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ rt.state.flags.rcc_cargo_delivered=true;
+ const done={type:'COMPLETE_OBJECTIVE',target:id},fail={type:'FAIL_OBJECTIVE',target:id};
+ const proposal=rt.validateAiIntent({proposedConsequences:[done,fail]});
+ assert.deepEqual(proposal.accepted,[done]);
+ assert.equal(proposal.rejected[0].reason,'CONFLICTING_OBJECTIVE_OUTCOMES');
+ const first=rt.applyConsequences([done],{sourceId:'authored:first'});
+ assert.equal(first.applied.length,1);
+ assert.equal(first.events.length,1);
+ const restored=new AdventureRuntime(m,{rng,state:rt.snapshot()});
+ const before=restored.snapshot();
+ for(const [i,c] of [done,fail].entries()){
+  const out=restored.applyConsequences([c],{sourceId:'authored:other:'+i});
+  assert.deepEqual(out,{applied:[],events:[]});
+ }
+ const ai=restored.acceptAiIntent({proposedConsequences:[fail]},{sourceId:'ai:opposite'});
+ assert.equal(ai.rejected[0].reason,'OBJECTIVE_ALREADY_COMPLETED');
+ assert.deepEqual(ai.applied,[]);
+ assert.deepEqual(restored.state.completedObjectiveIds,before.completedObjectiveIds);
+ assert.deepEqual(restored.state.failedObjectiveIds,before.failedObjectiveIds);
+ assert.deepEqual(restored.state.campaignConsequences,before.campaignConsequences);
+ const failure=new AdventureRuntime(m,{rng});await failure.start({mode:'OFFICIAL_ADVENTURE'});
+ assert.equal(failure.applyConsequences([fail],{sourceId:'authored:failure'}).events.length,1);
+ failure.state.flags.rcc_cargo_delivered=true;
+ assert.deepEqual(failure.applyConsequences([done],{sourceId:'authored:opposite'}),{applied:[],events:[]});
+ assert.equal(failure.validateAiIntent({proposedConsequences:[done]}).rejected[0].reason,'OBJECTIVE_ALREADY_FAILED');
+});
