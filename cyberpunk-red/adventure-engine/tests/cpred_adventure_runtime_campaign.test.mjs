@@ -511,3 +511,54 @@ test('Bathed in Red plays four explicit exchange outcomes and rejects broad play
   });
  }
 });
+
+test('controller guides six Hope Reborn chapters using durable snapshots, ordered handoff and failed-save rollback',async()=>{
+ const {CyberpunkAdventureController}=await import('../runtime/cyberpunk_adventure_controller_v2.js');
+ const ids=['hope_reborn_angels_share','hope_reborn_real_estate_rumble','hope_reborn_welcome_neighborhood','hope_reborn_devils_cut','hope_reborn_hopes_calling','hope_reborn_ripping_ripper'];
+ const flags=['hr_mission_angels_share_complete','hr_mission_real_estate_rumble_complete','hr_mission_welcome_to_the_neighborhood_complete','hr_mission_devils_cut_complete','hr_mission_hopes_calling_complete','hr_mission_ripping_the_ripper_complete'];
+ const spine='hope_reborn_campaign',key='hopeRebornContinuityV1';
+ let character={characterId:'guided-test',campaignState:{session:{campaignId:'hr-test'}},cash:1250},saved=null,reject=false;
+ const setup=()=>{
+  const controller=new CyberpunkAdventureController({getCharacter:()=>character,saveCharacter:async c=>{
+   if(reject)return {ok:false};saved=JSON.parse(JSON.stringify(c));return {ok:true};
+  }});
+  for(const id of [spine,...ids])controller.registry.register(get(id));
+  controller.positionAtModuleLocation=async()=>({ok:true,resolved:true});
+  return controller;
+ };
+ let controller=setup();
+ await controller.start(spine);
+ assert.equal(saved.campaignState[key].currentIndex,-1);
+ await assert.rejects(controller.start(ids[2]),/HOPE_REBORN_EXPECTED_FIRST_MISSION/);
+ await controller.start(ids[0]);
+ for(let i=0;i<ids.length;i++){
+  const next=i===ids.length-1?spine:ids[i+1];
+  assert.equal(character.campaignState.adventureState.adventureId,ids[i]);
+  await assert.rejects(controller.start(next),/HOPE_REBORN_MISSION_NOT_COMPLETE/);
+  // Inject a completed mission fixture, not a real mission playthrough.
+  const state=character.campaignState.adventureState;
+  state.status='COMPLETED';state.flags[flags[i]]=true;
+  state.history.push({summary:'chapter receipt '+i});state.relationshipStates['contact-'+i]={value:i};
+  if(i===2){
+   const before=JSON.parse(JSON.stringify(character.campaignState[key]));
+   reject=true;await assert.rejects(controller.start(next),/START_SAVE_CHARACTER_FAILED/);
+   assert.deepEqual(character.campaignState[key],before);
+   assert.equal(character.campaignState.adventureState.adventureId,ids[i]);
+   reject=false;
+  }
+  await controller.start(next);
+  assert.equal(saved.campaignState[key].completed.length,i+1);
+  assert.equal(saved.campaignState[key].completed[i].state.history.at(-1).summary,'chapter receipt '+i);
+  assert.equal(saved.campaignState[key].completed[i].state.relationshipStates['contact-'+i].value,i);
+  assert.equal(saved.campaignState.adventureState.flags[flags[i]],true);
+  assert.equal(saved.cash,1250);
+  character=JSON.parse(JSON.stringify(saved));controller=setup();
+ }
+ assert.equal(character.campaignState[key].status,'COMPLETED');
+ assert.equal(character.campaignState.adventureState.status,'COMPLETED');
+ assert.equal(character.campaignState[key].completed.length,6);
+ // A standalone chapter is still available when no guided ledger exists.
+ character={characterId:'standalone-test',campaignState:{}};controller=setup();
+ await controller.start(ids[4]);assert.equal(character.campaignState.adventureState.adventureId,ids[4]);
+ assert.equal(character.campaignState[key],undefined);
+});

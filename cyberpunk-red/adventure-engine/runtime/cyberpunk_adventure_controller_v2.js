@@ -115,6 +115,64 @@ export class CyberpunkAdventureController extends BaseController {
     this.hostNotificationQueue=pending.catch(()=>{});
     return pending;
   }
+  // The guided campaign uses the same player-facing adventure selection as
+  // standalone modules. Its ledger lives in the same character save transaction.
+  start(adventureId,options={}){
+    const character=this.character();
+    const run=async()=>{
+      if(!character||this.character()!==character)throw new Error('ADVENTURE_CHARACTER_CHANGED');
+      const missions=[
+        ['hope_reborn_angels_share','hr_mission_angels_share_complete'],
+        ['hope_reborn_real_estate_rumble','hr_mission_real_estate_rumble_complete'],
+        ['hope_reborn_welcome_neighborhood','hr_mission_welcome_to_the_neighborhood_complete'],
+        ['hope_reborn_devils_cut','hr_mission_devils_cut_complete'],
+        ['hope_reborn_hopes_calling','hr_mission_hopes_calling_complete'],
+        ['hope_reborn_ripping_ripper','hr_mission_ripping_the_ripper_complete']
+      ];
+      const spine='hope_reborn_campaign',key='hopeRebornContinuityV1';
+      const campaign=this.campaign(character),current=campaign.adventureState;
+      const existing=campaign[key];
+      const guided=existing?.status==='ACTIVE'||adventureId===spine;
+      if(!guided)return this._startAuditedAdventure(adventureId,options);
+      if(typeof this.saveCharacter!=='function')throw new Error('HOPE_REBORN_SAVE_REQUIRED');
+      const previous=clone(existing);
+      let ledger=clone(existing);
+      let nextOptions=options;
+      if(!ledger||ledger.status!=='ACTIVE'){
+        if(adventureId!==spine)return this._startAuditedAdventure(adventureId,options);
+        ledger={version:1,status:'ACTIVE',currentIndex:-1,completed:[]};
+      }else{
+        const i=ledger.currentIndex;
+        if(ledger.version!==1||!Number.isInteger(i)||i< -1||i>=missions.length||!Array.isArray(ledger.completed)||ledger.completed.length!==Math.max(0,i)||ledger.completed.some((row,index)=>row.moduleId!==missions[index][0]||row.handoff!==missions[index][1]||row.state?.status!=='COMPLETED'||row.state?.adventureId!==row.moduleId||row.state?.flags?.[row.handoff]!==true))throw new Error('HOPE_REBORN_LEDGER_INVALID');
+        if(i===-1){
+          if(current?.adventureId!==spine||adventureId!==missions[0][0])throw new Error('HOPE_REBORN_EXPECTED_FIRST_MISSION');
+        }else{
+          const [moduleId,handoff]=missions[i];
+          const expected=i===missions.length-1?spine:missions[i+1][0];
+          if(adventureId!==expected)throw new Error('HOPE_REBORN_EXPECTED_NEXT_MISSION:'+expected);
+          if(current?.adventureId!==moduleId||current.status!=='COMPLETED'||current.flags?.[handoff]!==true)throw new Error('HOPE_REBORN_MISSION_NOT_COMPLETE:'+moduleId);
+          ledger.completed.push({moduleId,handoff,state:clone(current)});
+        }
+        ledger.currentIndex=i+1;
+        const handoffFlags=Object.fromEntries(ledger.completed.map(row=>[row.handoff,true]));
+        nextOptions={...options,flags:{...options.flags,...handoffFlags}};
+        if(ledger.currentIndex===missions.length){
+          ledger.status='COMPLETED';
+          nextOptions={...nextOptions,flags:{...nextOptions.flags,hr_current_mission:'ripping_the_ripper',hr_campaign_complete:true}};
+        }
+      }
+      campaign[key]=ledger;
+      try{return await this._startAuditedAdventure(adventureId,nextOptions)}
+      catch(error){
+        if(previous==null)delete campaign[key];else campaign[key]=previous;
+        throw error;
+      }
+    };
+    const pending=(this.adventureStartQueue||Promise.resolve()).then(run);
+    this.adventureStartQueue=pending.catch(()=>{});
+    return pending;
+  }
+
   // END CPRED AUDITED WORLD CLOCK BRIDGE
 
   runtime(c=this.character()){
@@ -124,7 +182,7 @@ export class CyberpunkAdventureController extends BaseController {
   }
 
   // Start preserving v2 AdventureEngine instance and strict atomic rollback on Atlas or save failure (including host storage rollback)
-  async start(adventureId,{mode=null,locationId=null,sceneId=null,flags={}}={}){
+  async _startAuditedAdventure(adventureId,{mode=null,locationId=null,sceneId=null,flags={}}={}){
     const c=this.character();if(!c)throw new Error('Personagem/campanha não carregado');
     if(!this.registry.has(adventureId))throw new Error('AdventureModule não registrado: '+adventureId);
     const campaign=this.campaign(c);

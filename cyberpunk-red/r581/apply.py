@@ -87,6 +87,11 @@ def apply(root):
             raise RuntimeError('Packaged controller has its own notify override; manual merge required')
         offset = anchors[0].start()
         controller_text = controller_text[:offset] + '\n' + fragment + '\n' + controller_text[offset:]
+        # The reviewed wrapper guards the existing Android start implementation.
+        start_pattern = r'(?m)^([ \t]*)async[ \t]+start[ \t]*\('
+        if len(re.findall(start_pattern, controller_text)) != 1:
+            raise RuntimeError('Packaged adventure start method missing or ambiguous')
+        controller_text = re.sub(start_pattern, r'\1async _startAuditedAdventure(', controller_text, count=1)
         controller_target.write_text(controller_text, encoding='utf-8')
     print('Campaign audited day-clock controller bridge installed')
 
