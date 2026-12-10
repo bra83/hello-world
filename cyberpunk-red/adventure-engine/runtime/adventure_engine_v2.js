@@ -108,6 +108,34 @@ export class AdventureRuntime extends Core.AdventureRuntime {
     });
   }
 
+  // Only authored, successfully applied event flags may auto-close a gated objective.
+  // Unrelated narrative proposals or raw incoming flag names are not sufficient.
+  async reconcileEventObjectives(applied,context={}){
+    if(context.source==='ai-intent')return;
+    const changed=new Set(list(applied).filter(c=>norm(c.type).toUpperCase()==='SET_FLAG').map(c=>c.target));
+    if(!changed.size)return;
+    const mentionsChanged=c=>{
+      if(Array.isArray(c))return c.some(mentionsChanged);
+      if(!c||typeof c!=='object')return false;
+      const type=norm(c.type).toUpperCase();
+      if(type==='FLAG'||type==='FLAG_EQUALS')return changed.has(c.key||c.target);
+      if(type==='ALL'||type==='ANY')return list(c.conditions).some(mentionsChanged);
+      return false;
+    };
+    for(const o of [...list(this.module.objectives),...list(this.module.quests)]){
+      if(this.state.completedObjectiveIds.includes(o.id)||this.state.failedObjectiveIds.includes(o.id))continue;
+      if(!this.conditionEngine.all(o.prerequisites,this.state,context))continue;
+      const success=list(o.successConditions),failure=list(o.failureConditions);
+      if(failure.length&&this.conditionEngine.all(failure,this.state,context)){
+        if(mentionsChanged(failure))await this.failObjective(o.id,context);
+        continue;
+      }
+      if(success.length&&mentionsChanged(success)&&this.conditionEngine.all(success,this.state,context)){
+        await this.completeObjective(o.id,context);
+      }
+    }
+  }
+
   async processEvent(event,context={}){
     this.requireState();this.state.lastEventAt=new Date().toISOString();
     const state=this.state;
@@ -131,6 +159,7 @@ export class AdventureRuntime extends Core.AdventureRuntime {
       const out=this.applyConsequences(ev.consequences,{sourceId:'event:'+ev.id,idempotencyPrefix:key,context:{...context,event,ruleResults}});
       if((policy==='ONCE'||policy==='UNTIL_SUCCESS')&&!this.state.triggeredEventIds.includes(ev.id))this.state.triggeredEventIds.push(ev.id);
       results.push({eventId:ev.id,repeatPolicy:policy,ruleActions:clone(ev.ruleActions||[]),ruleResults,blockedByRules:false,...out});
+      await this.reconcileEventObjectives(out.applied,{...context,parentEventId:ev.id});
       for(const chained of out.events)await this.processEvent(chained,{...context,parentEventId:ev.id});
       }finally{if(once)inFlight.delete(ev.id)}
     }

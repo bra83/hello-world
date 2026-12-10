@@ -99,6 +99,7 @@ def apply(root):
     # replacing unrelated packaged adventure content or changing module identity.
     import json
     audited_events = {
+        'hope_reborn_angels_share': ('prerequisites', ('as_event_climax_resolved', 'as_event_resolution')),
         'hope_reborn_campaign': ('prerequisites', ('hr_event_advance_real_estate', 'hr_event_advance_neighborhood', 'hr_event_advance_devils_cut', 'hr_event_advance_hopes_calling', 'hr_event_advance_ripper')),
         'tales_red_drummer_whale': ('conditions', ('dw_event_complete_standard', 'dw_event_complete_takeover')),
         'tales_red_popcorn_kibble': ('prerequisites', ('pfk_event_spotlight',)),
@@ -144,6 +145,27 @@ def apply(root):
             dst_hook[0]['conditions'] = existing + [g for g in src_hook[0]['conditions'] if g not in existing]
         target.write_text(json.dumps(packaged, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         print(f'Campaign audited event prerequisites copied: {name} ({len(event_ids)} events)')
+
+    # The Angel's Share climax changes location internally; its actual resolution
+    # must be emitted in the same authored event, not via an unobserved map arrival.
+    angel_name = 'hope_reborn_angels_share.json'
+    angel_targets = list(app.parent.rglob(angel_name))
+    if len(angel_targets) != 1:
+        raise RuntimeError(f'Expected one Angel module, found {len(angel_targets)}')
+    angel_target = angel_targets[0]
+    angel_reviewed = json.loads((here.parent / 'adventure-engine' / 'modules' / angel_name).read_text(encoding='utf-8'))
+    angel_packaged = json.loads(angel_target.read_text(encoding='utf-8'))
+    if angel_reviewed.get('id') != 'hope_reborn_angels_share' or angel_packaged.get('id') != 'hope_reborn_angels_share':
+        raise RuntimeError('Angel module identity mismatch')
+    for field in ('consequences',):
+        src = [e for e in angel_reviewed['events'] if e.get('id') == 'as_event_climax_resolved']
+        dst = [e for e in angel_packaged['events'] if e.get('id') == 'as_event_climax_resolved']
+        if len(src) != 1 or len(dst) != 1:
+            raise RuntimeError('Angel climax identity mismatch')
+        existing = dst[0].get(field, [])
+        dst[0][field] = existing + [x for x in src[0][field] if x not in existing]
+    angel_target.write_text(json.dumps(angel_packaged, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    print('Campaign audited Angel climax handoff installed')
 
     # Preserve the authored campaign spine and require all six ordered handoffs.
     spine_name = 'hope_reborn_campaign.json'

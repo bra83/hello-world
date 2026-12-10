@@ -562,3 +562,34 @@ test('controller guides six Hope Reborn chapters using durable snapshots, ordere
  await controller.start(ids[4]);assert.equal(character.campaignState.adventureState.adventureId,ids[4]);
  assert.equal(character.campaignState[key],undefined);
 });
+
+test('authored climax auto-closes Ripping the Ripper and supplies required handoff without manual objective call',async()=>{
+ const m=get('hope_reborn_ripping_ripper');
+ for(const [flag,id] of [['rr_ripper_dead','rr_event_early_death'],['rr_ripper_resolved','rr_event_hope_home']]){
+  const rt=new AdventureRuntime(m,{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+  assert.deepEqual(await rt.processEvent({type:'ON_FLAG',flag,eventId:id},{source:'host'}),[]);
+  rt.state.flags[flag]=true;
+  assert.equal((await rt.processEvent({type:'ON_FLAG',flag,eventId:id},{source:'host'})).length,1);
+  assert.equal(rt.state.flags.hr_mission_ripping_ripper_complete,true);
+  assert.equal(rt.state.completedObjectiveIds.includes('rr_obj_ripper'),true);
+  assert.equal(rt.state.status,'COMPLETED');
+  const restored=new AdventureRuntime(m,{rng,state:rt.snapshot()});
+  const n=restored.state.campaignConsequences.length;
+  assert.deepEqual(await restored.processEvent({type:'ON_FLAG',flag,eventId:id},{source:'host'}),[]);
+  assert.equal(restored.state.campaignConsequences.length,n);
+ }
+});
+test('Angel climax changes scene and completes only after authored crisis and resolved outcome',async()=>{
+ const m=get('hope_reborn_angels_share'),rt=new AdventureRuntime(m,{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ await rt.enterLocation('as_from_the_ashes');
+ assert.notEqual(rt.state.status,'COMPLETED');
+ await rt.enterLocation('as_hope_disaster');
+ rt.state.flags.as_climax_resolved=true;
+ await rt.processEvent({type:'ON_FLAG',flag:'as_climax_resolved'},{source:'host'});
+ assert.equal(rt.state.currentLocationId,'as_from_the_ashes');
+ assert.equal(rt.state.currentSceneId,'as_scene_resolution');
+ assert.equal(rt.state.flags.hr_mission_angels_share_complete,true);
+ assert.equal(rt.state.status,'COMPLETED');
+ const reopened=new AdventureRuntime(m,{rng,state:rt.snapshot()});
+ assert.equal(reopened.state.completedObjectiveIds.includes('as_obj_survive_night'),true);
+});
