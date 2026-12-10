@@ -80,13 +80,13 @@ def apply(root):
     fragment = controller_reviewed[controller_reviewed.index(begin):controller_reviewed.index(end) + len(end)]
     if begin not in controller_text:
         import re
-        anchors = list(re.finditer(r'(?m)^\\s*runtime\\(c\\s*=\\s*this\\.character\\(\\)\\)\\s*\\{', controller_text))
+        anchors = list(re.finditer(r'(?m)^[ \t]*runtime\s*\(\s*c\s*=\s*this\.character\s*\(\s*\)\s*\)\s*\{', controller_text))
         if len(anchors) != 1:
             raise RuntimeError('Packaged controller runtime anchor missing or ambiguous')
-        if re.search(r'(?m)^\\s*(?:async\\s+)?notify\\(type', controller_text):
+        if re.search(r'(?m)^[ \t]*(?:async\s+)?notify\s*\(', controller_text):
             raise RuntimeError('Packaged controller has its own notify override; manual merge required')
         offset = anchors[0].start()
-        controller_text = controller_text[:offset] + '\\n' + fragment + '\\n' + controller_text[offset:]
+        controller_text = controller_text[:offset] + '\n' + fragment + '\n' + controller_text[offset:]
         controller_target.write_text(controller_text, encoding='utf-8')
     print('Campaign audited day-clock controller bridge installed')
 
