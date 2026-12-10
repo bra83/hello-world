@@ -64,6 +64,42 @@ def apply(root):
         target.write_text(updated, encoding='utf-8')
         print(f'Campaign audited adapter copied: {target.relative_to(app.parent)}')
 
+    # Copy reviewed authored prerequisites into the pinned Android assets without
+    # replacing unrelated packaged adventure content or changing module identity.
+    import json
+    audited_events = {
+        'tales_red_agents_of_desire': ('prerequisites', ('aod_event_till_death', 'aod_event_charade', 'aod_event_broken_masquerade')),
+        'tales_red_one_red_night': ('conditions', ('orn_event_out_in_light', 'orn_event_bury_past')),
+        'tales_red_stitch_to_wear': ('triggerConditions', ('stw_event_return_suits', 'stw_event_sell_suits')),
+        'hope_reborn_devils_cut': ('prerequisites', ('tdc_event_empty', 'tdc_event_full')),
+        'tales_red_reaping_reaper': ('triggerConditions', ('rtr_event_stop_broadcast', 'rtr_event_broadcast_succeeds', 'rtr_event_prime_destroyed', 'rtr_event_prime_escaped', 'rtr_event_resolve_success', 'rtr_event_resolve_escape')),
+        'tales_red_staying_vigilant': ('triggerConditions', ('sv_event_resolve_nomad_camp', 'sv_event_resolve_lowball', 'sv_event_switch_to_foe', 'sv_event_choose_friend', 'sv_event_choose_foe')),
+        'hope_reborn_ripping_ripper': ('prerequisites', ('rr_event_hope_home',)),
+        'tales_red_bathed_in_red': ('prerequisites', ('bir_event_save_dave', 'bir_event_save_lilah', 'bir_event_save_both', 'bir_event_save_neither', 'bir_event_resolve_home', 'bir_event_resolve_prickly', 'bir_event_resolve_enemy', 'bir_event_resolve_jail')),
+    }
+    for module_id, (field, event_ids) in audited_events.items():
+        name = module_id + '.json'
+        source = here.parent / 'adventure-engine' / 'modules' / name
+        targets = list(app.parent.rglob(name))
+        if len(targets) != 1:
+            raise RuntimeError(f'Expected one packaged adventure {name}, found {len(targets)}')
+        target = targets[0]
+        reviewed = json.loads(source.read_text(encoding='utf-8'))
+        packaged = json.loads(target.read_text(encoding='utf-8'))
+        if reviewed.get('id') != module_id or packaged.get('id') != module_id:
+            raise RuntimeError(f'Adventure identity mismatch: {name}')
+        for event_id in event_ids:
+            src = [e for e in reviewed['events'] if e.get('id') == event_id]
+            dst = [e for e in packaged['events'] if e.get('id') == event_id]
+            if len(src) != 1 or len(dst) != 1 or not isinstance(src[0].get(field), list):
+                raise RuntimeError(f'Adventure event mismatch: {name}/{event_id}')
+            existing = dst[0].get(field, [])
+            if not isinstance(existing, list):
+                raise RuntimeError(f'Invalid packaged prerequisite list: {event_id}')
+            dst[0][field] = existing + [guard for guard in src[0][field] if guard not in existing]
+        target.write_text(json.dumps(packaged, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        print(f'Campaign audited event prerequisites copied: {name} ({len(event_ids)} events)')
+
     # 3. Update index.html build version
     idx = app / 'index.html'
     if idx.exists():
