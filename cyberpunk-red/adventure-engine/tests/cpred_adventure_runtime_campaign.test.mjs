@@ -176,3 +176,36 @@ test('four authored alternate endings remain mutually exclusive after restore an
   assert.equal(race.state.triggeredEventIds.filter(id=>c.endings.includes(id)).length,1);
  }
 });
+
+
+test('Reaping Reaper, Staying Vigilant, Ripping the Ripper and Bathed in Red reject contradictory resolutions',async()=>{
+ const cases=[
+  {id:'tales_red_reaping_reaper',location:'rtr_resolution',flags:{rtr_prime_destroyed:true,rtr_prime_escaped:true},events:[{type:'STATE',eventId:'rtr_event_resolve_success'},{type:'STATE',eventId:'rtr_event_resolve_escape'}],done:'rtr_resolution_complete'},
+  {id:'tales_red_staying_vigilant',flags:{sv_nomad_camp_reached:true,sv_nat_killed:true,sv_side_friend:true,sv_side_foe:false},events:[{type:'AUTHORED_EVENT',eventId:'sv_event_resolve_nomad_camp'},{type:'AUTHORED_EVENT',eventId:'sv_event_resolve_lowball'}],done:'sv_resolution_complete'},
+  {id:'hope_reborn_ripping_ripper',flags:{rr_ripper_dead:true,rr_ripper_resolved:true},events:[{type:'ON_FLAG',flag:'rr_ripper_dead',eventId:'rr_event_early_death'},{type:'ON_FLAG',flag:'rr_ripper_resolved',eventId:'rr_event_hope_home'}],done:'rr_resolution_reached'},
+  {id:'tales_red_bathed_in_red',flags:{bir_saved_neither:true},events:[{type:'RESOLUTION',eventId:'bir_event_resolve_jail'},{type:'RESOLUTION',eventId:'bir_event_resolve_prickly'}],done:'bir_resolution_complete'}
+ ];
+ for(const c of cases){
+  const m=get(c.id),rt=new AdventureRuntime(m,{rng});
+  await rt.start({mode:'OFFICIAL_ADVENTURE'});
+  if(c.location)await rt.enterLocation(c.location);
+  Object.assign(rt.state.flags,c.flags);
+  assert.equal((await rt.processEvent(c.events[0],{source:'host'})).length,1,c.id);
+  assert.equal(rt.state.flags[c.done],true,c.id);
+  const reopened=new AdventureRuntime(m,{rng,state:rt.snapshot()});
+  const before=reopened.snapshot();
+  assert.deepEqual(await reopened.processEvent(c.events[1],{source:'host'}),[],c.id);
+  assert.deepEqual(reopened.state.flags,before.flags,c.id);
+  assert.deepEqual(reopened.state.history,before.history,c.id);
+ }
+});
+test('Bathed in Red ending requires the corresponding exchange choice',async()=>{
+ const rt=new AdventureRuntime(get('tales_red_bathed_in_red'),{rng});await rt.start({mode:'OFFICIAL_ADVENTURE'});
+ assert.deepEqual(await rt.processEvent({type:'RESOLUTION',eventId:'bir_event_resolve_jail'},{source:'host'}),[]);
+ assert.deepEqual(await rt.processEvent({type:'PLAYER_REFUSES_FALSE_CHOICE',eventId:'bir_event_save_neither'},{source:'host'}),[]);
+ rt.state.flags.bir_knight_exchange_started=true;
+ assert.equal((await rt.processEvent({type:'PLAYER_REFUSES_FALSE_CHOICE',eventId:'bir_event_save_neither'},{source:'host'})).length,1);
+ assert.deepEqual(await rt.processEvent({type:'PLAYER_COORDINATED_SOLUTION',eventId:'bir_event_save_both'},{source:'host'}),[]);
+ assert.deepEqual(await rt.processEvent({type:'RESOLUTION',eventId:'bir_event_resolve_home'},{source:'host'}),[]);
+ assert.equal((await rt.processEvent({type:'RESOLUTION',eventId:'bir_event_resolve_jail'},{source:'host'})).length,1);
+});
