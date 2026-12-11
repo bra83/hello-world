@@ -47,7 +47,24 @@ jobs:
           node cyberpunk-red/r579/tests/opening_ui.mjs "$PWD/build-source/android" | tee opening-ui.log
       - name: Native speech contract and physical top-face simulations
         run: |
-          curl --fail --location --silent --show-error -o /tmp/json.jar https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          set -euo pipefail
+          # A Maven Central HTTP 429 is an infrastructure failure, not a failed
+          # speech/dice contract. Try the same pinned coordinate on alternate mirrors.
+          mkdir -p /tmp/cpred-contract-deps
+          downloaded=false
+          for mirror in https://repo.maven.apache.org/maven2 https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+            rm -f /tmp/cpred-contract-deps/json.jar
+            if curl --fail --location --silent --show-error --connect-timeout 10 --max-time 30 -o /tmp/cpred-contract-deps/json.jar "$mirror/org/json/json/20240303/json-20240303.jar" &&
+               jar tf /tmp/cpred-contract-deps/json.jar > /tmp/cpred-contract-deps/entries.txt &&
+               grep -Fxq 'org/json/JSONObject.class' /tmp/cpred-contract-deps/entries.txt &&
+               grep -Fxq 'org/json/JSONArray.class' /tmp/cpred-contract-deps/entries.txt; then
+              mv /tmp/cpred-contract-deps/json.jar /tmp/json.jar
+              downloaded=true
+              break
+            fi
+          done
+          test "$downloaded" = true
+          sha256sum /tmp/json.jar
           mkdir -p /tmp/cpred-contracts
           javac -cp /tmp/json.jar -d /tmp/cpred-contracts cyberpunk-red/r580/native/PhysicalDiceEngine.java cyberpunk-red/r580/native/DiceRollSpec.java cyberpunk-red/r580/native/GeminiSpeechWire.java cyberpunk-red/r580/native/NativeNarrationPlan.java cyberpunk-red/r580/native/BraseiroAndroidTtsPolicy.java cyberpunk-red/r580/tests/ContractTest.java
           java -cp /tmp/json.jar:/tmp/cpred-contracts ContractTest | tee contracts.log
