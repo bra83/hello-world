@@ -54,6 +54,11 @@ jobs:
           python -c "import zipfile; zipfile.ZipFile('base.zip').extractall('build-source')"
           python cyberpunk-red/r581/apply.py build-source/android
           python cyberpunk-red/r584/apply.py build-source/android
+          # Run the same focused suite against the actual packaged Android adapter.
+          mapfile -t combat_adapters < <(find "$PWD/build-source/android/app/src/main/assets" -type f -name cpred_combat.js)
+          test "${#combat_adapters[@]}" -eq 1
+          sha256sum "${combat_adapters[0]}"
+          CPRED_COMBAT_ADAPTER_PATH="${combat_adapters[0]}" node --test cyberpunk-red/adventure-engine/tests/cpred_combat_candidate_boundaries.test.mjs
           node --test cyberpunk-red/r584/tests/atlas_token_zoom.test.mjs
           python cyberpunk-red/r579/tests/flow.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched build-source/android/app/src/main/assets/barbara/cyberpunk-red-4.0.0.zip
           python cyberpunk-red/r580/tests/choices.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched build-source/android/app/src/main/assets/barbara/cyberpunk-red-4.0.0.zip
