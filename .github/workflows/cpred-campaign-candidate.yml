@@ -1,0 +1,166 @@
+name: Cyberpunk RED campaign candidate — clean build and Android validation
+on:
+  push:
+    branches: [audit/cpred-r584-campaign-20261208]
+    paths: ['.github/workflows/cpred-campaign-candidate.yml']
+  workflow_dispatch:
+concurrency:
+  group: cpred-campaign-candidate-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Recover exact reviewed Android source
+        run: |
+          curl --fail --location --retry 3 -o base.zip https://github.com/bra83/hello-world/releases/download/cyberpunk-red-r580-media-dice-voice-20261026/CYBERPUNK_RED_4.1.80_ANDROID_SOURCE.zip
+          echo '3704ddc488266ef7ce39de0d564db1ef93598076b6dcd60f71230c0865a43778  base.zip' | sha256sum --check
+          python -c "import zipfile; zipfile.ZipFile('base.zip').extractall('build-source')"
+          python cyberpunk-red/r581/apply.py build-source/android
+          python cyberpunk-red/r584/apply.py build-source/android
+          rm -f build-source/android/local.properties
+          mkdir -p ~/.android
+      - name: Test real atlas token scale and unchanged world coordinates
+        run: node --test cyberpunk-red/r584/tests/atlas_token_zoom.test.mjs
+      - name: Full opening contract and engine publication boundary
+        run: |
+          python cyberpunk-red/r579/tests/flow.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched build-source/android/app/src/main/assets/barbara/cyberpunk-red-4.0.0.zip | tee opening.log
+          python cyberpunk-red/r580/tests/choices.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched build-source/android/app/src/main/assets/barbara/cyberpunk-red-4.0.0.zip | tee choices.log
+          node cyberpunk-red/r579/tests/opening_ui.mjs "$PWD/build-source/android" | tee opening-ui.log
+      - name: Native speech contract and physical top-face simulations
+        run: |
+          curl --fail --location --silent --show-error -o /tmp/json.jar https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          mkdir -p /tmp/cpred-contracts
+          javac -cp /tmp/json.jar -d /tmp/cpred-contracts cyberpunk-red/r580/native/PhysicalDiceEngine.java cyberpunk-red/r580/native/DiceRollSpec.java cyberpunk-red/r580/native/GeminiSpeechWire.java cyberpunk-red/r580/native/NativeNarrationPlan.java cyberpunk-red/r580/native/BraseiroAndroidTtsPolicy.java cyberpunk-red/r580/tests/ContractTest.java
+          java -cp /tmp/json.jar:/tmp/cpred-contracts ContractTest | tee contracts.log
+      - name: Full adventure and rules regression
+        run: node --test cyberpunk-red/adventure-engine/tests/*.test.mjs | tee rules-regression.log
+      - name: Retain persistence and failure recovery regressions
+        run: |
+          python cyberpunk-red/r575/tests/state_budget.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched | tee state-budget.log
+          node cyberpunk-red/r575/tests/start_failure.mjs "$PWD/build-source/android" | tee start-failure.log
+          node cyberpunk-red/r576/tests/failure_status.mjs "$PWD/build-source/android" | tee failure-status.log
+      - name: Install browser for real click tests
+        run: |
+          npm install --prefix /tmp/cpred-browser --no-save playwright@1.51.1
+          CPRED_BROWSER_BIN=$(command -v google-chrome || command -v chromium || true)
+          if [ -n "$CPRED_BROWSER_BIN" ]; then
+            echo "CPRED_CHROME=$CPRED_BROWSER_BIN" >> "$GITHUB_ENV"
+          else
+            node /tmp/cpred-browser/node_modules/playwright/cli.js install --with-deps chromium
+          fi
+      - name: Exercise mobile navigation and asynchronous transport
+        env:
+          NODE_PATH: /tmp/cpred-browser/node_modules
+          CPRED_TEST_URL: http://127.0.0.1:8091/build-source/android/app/src/main/assets/web/app/
+          CPRED_TEST_OUTPUT: ${{ github.workspace }}/evidence/browser
+        run: |
+          python -m http.server 8091 --bind 127.0.0.1 > /tmp/cpred-http.log 2>&1 &
+          CPRED_HTTP_PID=$!
+          trap 'kill "$CPRED_HTTP_PID" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do curl --silent --fail http://127.0.0.1:8091/ >/dev/null && break; sleep 0.2; done
+          curl --silent --fail http://127.0.0.1:8091/ >/dev/null
+          node cyberpunk-red/mobile-r573/tests/navigation.cjs | tee navigation.log
+          node cyberpunk-red/mobile-r573/tests/characters.cjs | tee characters.log
+          node cyberpunk-red/r576/tests/grounding_ui.cjs | tee grounding-ui.log
+          node cyberpunk-red/r577/tests/settings_ui.cjs | tee settings-ui.log
+          node cyberpunk-red/r580/tests/media.cjs | tee media.log
+          python cyberpunk-red/mobile-r573/tests/narrative_repair.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl | tee narrative.log
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android platform
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Fingerprint actual assembled Android source
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+          (cd build-source/android && find . -type f ! -path '*/build/*' ! -path '*/.gradle/*' -print0 | sort -z | xargs -0 sha256sum) > assembled-source-sha256.txt
+      - name: Compile fresh Android APK and instrumentation
+        working-directory: build-source/android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest --stacktrace 2>&1 | tee ../../android-build.log
+          grep -q 'BUILD SUCCESSFUL' ../../android-build.log
+      - name: Verify debug APK integrity (NOT an upgrade release)
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          "$APKSIGNER" verify --print-certs build-source/android/app/build/outputs/apk/debug/app-debug.apk | tee apksigner.log
+          echo "DEBUG APK ONLY — no public or legacy signing key embedded in source."
+
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Touch navigation, media, dice, speech and 3-cycle persistence in Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_4
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install -r build-source/android/app/build/outputs/apk/debug/app-debug.apk
+            mkdir -p evidence/android
+            adb install -r build-source/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell am instrument -w -e class com.braseiro.cyberpunkred.MediaDiceSpeechTest com.braseiro.cyberpunkred.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.log
+            adb logcat -d > evidence/android/instrumentation-logcat.txt
+            adb exec-out screencap -p > evidence/android/instrumentation-final.png
+            for name in r580-scene-imported r580-dice-moving r580-dice-result r580-gemini-failure; do adb exec-out run-as com.braseiro.cyberpunkred cat files/$name.png > evidence/android/$name.png 2>/dev/null || true; done
+            python -c "from pathlib import Path; s=Path('instrumentation.log').read_text(); assert 'OK (6 tests)' in s and 'FAILURES' not in s, s"
+            python cyberpunk-red/r579/tests/android_flow.py build-source/android/app/build/outputs/apk/debug/app-debug.apk evidence/android
+      - name: Package candidate evidence and APK only after all gates pass
+        run: |
+          set -euo pipefail
+          mkdir -p deliverables
+          cp build-source/android/app/build/outputs/apk/debug/app-debug.apk deliverables/BRASEIRO_CYBERPUNK_RED_CAMPAIGN_DEBUG_NAO_ATUALIZA.apk
+          cp source-commit.txt assembled-source-sha256.txt apksigner.log deliverables/
+          cp navigation.log android-build.log characters.log narrative.log contracts.log choices.log media.log instrumentation.log opening.log opening-ui.log settings-ui.log state-budget.log start-failure.log failure-status.log grounding-ui.log rules-regression.log deliverables/
+          cp -r evidence deliverables/
+          (cd deliverables && sha256sum *.apk > SHA256SUMS.txt)
+      - name: Retain candidate and evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpred-campaign-candidate-${{ github.sha }}
+          path: deliverables/
+          if-no-files-found: error
+      - name: Publish uniquely identified development candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="cpred-campaign-candidate-${GITHUB_SHA:0:12}"
+          printf '%s\n' "Development candidate, exact commit $GITHUB_SHA." "Debug certificate: NOT an upgrade of existing signed installations. Preserve all existing saves and do not uninstall the prior app." "Browser, source and Android emulator gates passed for this build; physical A57 tests and comprehensive campaign homologation remain pending." > release-notes.txt
+          gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "Cyberpunk RED campaign candidate ${GITHUB_SHA:0:12} — DEBUG" --notes-file release-notes.txt deliverables/BRASEIRO_CYBERPUNK_RED_CAMPAIGN_DEBUG_NAO_ATUALIZA.apk deliverables/SHA256SUMS.txt deliverables/apksigner.log deliverables/source-commit.txt
+      - name: Retain failure diagnostics without publishing an APK
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpred-campaign-diagnostics-${{ github.sha }}
+          path: |
+            *.log
+            evidence/
+            source-commit.txt
+            assembled-source-sha256.txt
+          if-no-files-found: warn
