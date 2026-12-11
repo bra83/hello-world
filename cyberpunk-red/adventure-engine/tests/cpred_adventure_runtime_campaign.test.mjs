@@ -634,3 +634,37 @@ test('controller manual completion refuses failed adventure even if success flag
  await assert.rejects(ctl.completeActiveAdventure(),/ADVENTURE_ALREADY_FAILED/);
  assert.equal(character.campaignState.adventureState.status,'FAILED');
 });
+
+test('Reaping Reaper consumes only matching committed combat round receipts in the transmitter, once per saved round',async()=>{
+ const {CyberpunkAdventureController}=await import('../runtime/cyberpunk_adventure_controller_v2.js');
+ const m=get('tales_red_reaping_reaper'),seed=new AdventureRuntime(m,{rng});await seed.start();
+ await seed.enterLocation('rtr_virtex_transmitter');
+ let character={characterId:'round-audit',campaignState:{adventureState:seed.snapshot()},combatState:{}},saved=null,reject=false;
+ const setup=()=>{
+  const ctl=new CyberpunkAdventureController({getCharacter:()=>character,saveCharacter:async c=>{
+   if(reject)return {ok:false};saved=JSON.parse(JSON.stringify(c));return {ok:true};
+  }});ctl.registry.register(m);return ctl;
+ };
+ let ctl=setup();
+ const pulse=(i,action='advance_turn',match=true)=>{
+  const id='mechanic-round-'+i;
+  character.combatState.lastResolution={requestId:id,mechanic:'combat',action};
+  character.campaignState.lastWorldTimeProjection={originRequestId:match?id:'different',before:{elapsedSeconds:3*(i-1)},after:{elapsedSeconds:3*i},secondsAdvanced:3};
+  return ctl.notify('ON_COMBAT_ROUND',{requestId:id});
+ };
+ const clock=()=>character.campaignState.adventureState.activeClockStates.rtr_clock_broadcast.current;
+ await pulse(1,'initiative');assert.equal(clock(),0);
+ await pulse(1,'advance_turn',false);assert.equal(clock(),0);
+ await pulse(1);assert.equal(clock(),1);
+ await pulse(1);assert.equal(clock(),1);
+ reject=true;await assert.rejects(pulse(2),/ADVENTURE_ROUND_SAVE_FAILED/);assert.equal(clock(),1);
+ reject=false;await pulse(2);assert.equal(clock(),2);
+ character=JSON.parse(JSON.stringify(saved));ctl=setup();
+ await pulse(2);assert.equal(clock(),2);
+ for(let i=3;i<=5;i++)await pulse(i);
+ assert.equal(clock(),5);
+ assert.equal(character.campaignState.adventureState.flags.rtr_broadcast_succeeded,true);
+ assert.equal(character.campaignState.adventureState.flags.rtr_first_operation_complete,true);
+ await pulse(6);assert.equal(clock(),5);
+ assert.equal(character.campaignState.adventureState.history.filter(x=>x.event==='rtr_final_reinforcement_modifier').length,1);
+});

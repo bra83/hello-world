@@ -41,6 +41,24 @@ def apply(root):
             adapters.write_text(s, encoding='utf-8')
             print('Patched cyberpunk_host_adapters.js timeout to 5000ms')
             
+    # Wire committed combat round consumption into the existing world pulse.
+    round_adapters = list(app.parent.rglob('cyberpunk_host_adapters.js'))
+    if len(round_adapters) != 1:
+        raise RuntimeError(f'Expected one round host adapter, found {len(round_adapters)}')
+    round_adapter = round_adapters[0]
+    round_text = round_adapter.read_text(encoding='utf-8')
+    round_anchor = '      const day=Number(clock.day||0),elapsed=Number(clock.elapsedMinutes||0);'
+    reviewed_round = (here.parent / 'adventure-engine' / 'runtime' / 'cyberpunk_host_adapters.js').read_text(encoding='utf-8')
+    round_begin = '      const character=this.getCharacter?.(),roundAudit=character?.combatState?.lastResolution;'
+    if reviewed_round.count(round_begin) != 1 or reviewed_round.count(round_anchor) != 1:
+        raise RuntimeError('Reviewed combat pulse bridge missing')
+    if round_begin not in round_text:
+        if round_text.count(round_anchor) != 1:
+            raise RuntimeError('Packaged combat pulse anchor missing or ambiguous')
+        round_fragment = reviewed_round[reviewed_round.index(round_begin):reviewed_round.index(round_anchor)]
+        round_adapter.write_text(round_text.replace(round_anchor, round_fragment + round_anchor, 1), encoding='utf-8')
+    print('Campaign audited combat pulse bridge installed')
+
     # Campaign audit: copy only known, compatible packaged modules.
     for folder, names in (
         ('adapter', ('character_rules.js', 'cpred_role_abilities.js', 'cpred_netrun.js', 'cpred_humanity.js')),

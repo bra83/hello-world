@@ -194,6 +194,10 @@ export class AdventureHostEventBridge{
 
     this.on('barbara:world-pulse',safe(async event=>{
       const d=event.detail||{},clock=d.after||this.getCharacter?.()?.campaignState?.worldClock||{};
+      const character=this.getCharacter?.(),roundAudit=character?.combatState?.lastResolution;
+      if(roundAudit?.mechanic==='combat'&&roundAudit.action==='advance_turn'&&roundAudit.requestId){
+        await this.controller.notify('ON_COMBAT_ROUND',{requestId:roundAudit.requestId});
+      }
       const day=Number(clock.day||0),elapsed=Number(clock.elapsedMinutes||0);
       if(this.lastDay!=null&&day>this.lastDay)await this.controller.notify('ON_DAY_CHANGED',{beforeDay:this.lastDay,day});
       if(this.lastElapsedMinutes!=null&&elapsed>this.lastElapsedMinutes)await this.controller.notify('ON_TIME_ELAPSED',{beforeMinutes:this.lastElapsedMinutes,elapsedMinutes:elapsed,deltaMinutes:elapsed-this.lastElapsedMinutes});

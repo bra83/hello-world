@@ -79,6 +79,7 @@ export class CyberpunkAdventureController extends BaseController {
     const character=this.character();
     const run=async()=>{
       if(!character||this.character()!==character)return [];
+      if(type==='ON_COMBAT_ROUND')return this.applyAuditedCombatRound(character,payload);
       if(type!=='ON_DAY_CHANGED')return super.notify(type,payload);
       const rt=this.runtime(character);
       if(!rt)return [];
@@ -167,6 +168,32 @@ export class CyberpunkAdventureController extends BaseController {
       }
     };
     return this.enqueueAdventureMutation(run);
+  }
+
+  // Consume the matching committed mechanic/world-clock records, not a
+  // narrated claim of a round or the initial initiative result.
+  async applyAuditedCombatRound(character,payload={}){
+    const rt=this.runtime(character);
+    if(!rt||rt.state.status!=='ACTIVE'||rt.module.id!=='tales_red_reaping_reaper'||rt.state.currentLocationId!=='rtr_virtex_transmitter'||rt.state.flags.rtr_first_operation_complete===true)return [];
+    const campaign=this.campaign(character),audit=character.combatState?.lastResolution,projection=campaign.lastWorldTimeProjection;
+    const id=audit?.requestId,seconds=Number(projection?.after?.elapsedSeconds),before=Number(projection?.before?.elapsedSeconds);
+    if(typeof id!=='string'||!id||payload.requestId!==id||audit.mechanic!=='combat'||audit.action!=='advance_turn'||projection?.originRequestId!==id||!Number.isSafeInteger(seconds)||!Number.isSafeInteger(before)||seconds-before!==3||Number(projection.secondsAdvanced)!==3)return [];
+    const key='runtime:last_combat_round_seconds';
+    if(Number(rt.state.flags[key]??-1)>=seconds)return [];
+    const previous=clone(campaign.adventureState),previousWorld=clone(campaign.adventureWorldChanges);
+    try{
+      const out=await rt.advanceClockAndProcess('rtr_clock_broadcast',1,{source:'host',roundReceipt:id});
+      rt.state.flags[key]=seconds;
+      rt.persist();
+      if(typeof this.saveCharacter!=='function')throw new Error('ADVENTURE_ROUND_SAVE_UNAVAILABLE');
+      const receipt=await this.saveCharacter(character);
+      if(receipt?.ok!==true||receipt.blocked===true)throw new Error('ADVENTURE_ROUND_SAVE_FAILED');
+      return out.eventResults;
+    }catch(error){
+      campaign.adventureState=previous;
+      if(previousWorld==null)delete campaign.adventureWorldChanges;else campaign.adventureWorldChanges=previousWorld;
+      throw error;
+    }
   }
 
   enqueueAdventureMutation(run){
