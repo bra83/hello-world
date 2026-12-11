@@ -111,9 +111,7 @@ export class CyberpunkAdventureController extends BaseController {
         throw error;
       }
     };
-    const pending=(this.hostNotificationQueue||Promise.resolve()).then(run);
-    this.hostNotificationQueue=pending.catch(()=>{});
-    return pending;
+    return this.enqueueAdventureMutation(run);
   }
   // The guided campaign uses the same player-facing adventure selection as
   // standalone modules. Its ledger lives in the same character save transaction.
@@ -168,9 +166,51 @@ export class CyberpunkAdventureController extends BaseController {
         throw error;
       }
     };
-    const pending=(this.adventureStartQueue||Promise.resolve()).then(run);
-    this.adventureStartQueue=pending.catch(()=>{});
+    return this.enqueueAdventureMutation(run);
+  }
+
+  enqueueAdventureMutation(run){
+    const pending=(this.adventureMutationQueue||Promise.resolve()).then(run);
+    this.adventureMutationQueue=pending.catch(()=>{});
     return pending;
+  }
+
+  // The legacy completion button is a recording action, not authority to win
+  // a mission. Explicit authored completion and failure conditions still apply.
+  completeActiveAdventure(outcome={}){
+    const character=this.character();
+    return this.enqueueAdventureMutation(async()=>{
+      if(!character||this.character()!==character)throw new Error('ADVENTURE_CHARACTER_CHANGED');
+      const campaign=this.campaign(character),rt=this.runtime(character);
+      if(!rt)throw new Error('NO_ACTIVE_ADVENTURE');
+      const state=rt.state,module=rt.module;
+      if(outcome.moduleId&&outcome.moduleId!==module.id)throw new Error('ADVENTURE_OUTCOME_ID_MISMATCH');
+      const complete=module.completionConditions??module.completion?.successConditions??[];
+      const fail=module.failureConditions??module.completion?.failureConditions??[];
+      if(state.status==='FAILED'||(fail.length&&rt.conditionEngine.all(fail,state,{})))throw new Error('ADVENTURE_ALREADY_FAILED');
+      if(complete.length&&!rt.conditionEngine.all(complete,state,{}))throw new Error('ADVENTURE_COMPLETION_CONDITIONS_NOT_MET');
+      if(!complete.length&&module.id!=='cyberpunk_sandbox'&&module.format!=="braseiro.adventure/v1"&&state.status!=='COMPLETED')throw new Error('ADVENTURE_COMPLETION_NOT_AUTHORED');
+      if(typeof this.saveCharacter!=='function')throw new Error('COMPLETE_ADVENTURE_SAVE_REQUIRED');
+      const before=Object.fromEntries(['adventureState','continuityLegacy','braseiroLegacy','worldState'].map(k=>[k,clone(campaign[k])]));
+      const charBefore=clone(character.continuityLegacy);
+      const charId=character.characterId||character.id||'char_unknown';
+      const cachedBefore=clone(this.continuity.legacyByCharacterId.get(charId));
+      const legacyBefore=this.continuity.extractLegacyFromCharacter(character,campaign);
+      // Repeat completion of the same already-recorded adventure must not add
+      // deeds twice. A reopened character obtains the same durable ledger.
+      if(state.status==='COMPLETED'&&state.completedAt&&legacyBefore.completedAdventures.includes(module.id))return legacyBefore;
+      try{
+        return await super.completeActiveAdventure({...outcome,moduleId:module.id});
+      }catch(error){
+        for(const [k,value] of Object.entries(before)){
+          if(value==null)delete campaign[k];else campaign[k]=value;
+        }
+        if(charBefore==null)delete character.continuityLegacy;else character.continuityLegacy=charBefore;
+        if(cachedBefore==null)this.continuity.legacyByCharacterId.delete(charId);
+        else this.continuity.legacyByCharacterId.set(charId,cachedBefore);
+        throw error;
+      }
+    });
   }
 
   // END CPRED AUDITED WORLD CLOCK BRIDGE

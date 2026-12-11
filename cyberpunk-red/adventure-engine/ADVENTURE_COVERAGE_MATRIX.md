@@ -61,3 +61,20 @@ The Jacket mechanics v2 introduces a source-bound economic ledger with transacti
 - Commit `b5567126c8e65d132c2a95ea36daa61b2d752fda`: production v2 narrator context strips the GM-only knowledge payload before prompt serialization; GM-side runtime data remains available internally. Dedicated regression verifies sealed content never reaches `buildContextText`.
 - **Verified GitHub Actions:** both `Cyberpunk RED Adventure Engine` (run 37717539428) and `Cyberpunk RED R5.72 Adventure Engine tests` (run 37717539463) completed `success` for exact head `b5567126...`. The latter includes Node tests, JS syntax/JSON validation and R5.72 patch dry-run. This is **non-APK CI** and does not prove Android runtime, wallet native binding, complete pregens or global save recovery.
 - The Jacket remains **PARTIAL**; Single Shot Pack remains **PARTIAL**. No new percentage is asserted. Native wallet, complete source-bound pregens, full save/World/Atlas/AI integration and full Android regression remain open.
+
+
+## Audit 2026-12-10 — current campaign branch
+
+Latest confirmed source revision `2259a9dcd8b243b3bb8860fdb09888a967398477`: [CI 48590225790](https://github.com/bra83/hello-world/actions/runs/48590225790), 364 JavaScript tests, 341 JVM checks, two atlas tests, Android source overlay PASS. Historical IMPLEMENTED rows above are **component evidence, not current APK or physical homologation**.
+
+| Coverage | Confirmed evidence | Remaining qualification |
+|---|---|---|
+| All 18 registered modules | Start/save/load test | Not 18 full campaign playthroughs |
+| Agents of Desire, Stitch, Reaping Reaper, Popcorn, Drummer, Staying Vigilant, Bathed in Red | 19 scripted runtime routes with simulated host receipts | Native encounters, real UI, actual rewards |
+| Hope Reborn spine and six chapters | Ordered handoff tests and controller snapshots with simulated completion receipts; Angel/Ripper authored objective reconciliation | Actual chapter playthroughs and Android selection |
+| One Red Night | Mutually exclusive endings; COMBAT_READY cannot count as victory | Actual combat completion receipt and missing explicit skill DV parameters |
+| Night at the Opera, Red Chrome Cargo | Dedicated event, objective and startup tests | Full native encounter/NET/mission route |
+| Android media, dice, TTS, Gemini and persistence | Source/native contracts, historical builds | Current candidate compilation, emulator and physical A57 |
+| Signing | Historical debug APK explicitly not upgrade-compatible | Authorized signing continuity and update test |
+
+New controller guard blocks premature/manual completion, failed mission completion, wrong module ID, duplicate legacy deeds and rejected-save persistence. Shared mutation queue serializes start, host notification and manual completion. Pending CI; do not count as confirmed until successful. Full B16 131-item matrix still not recovered, so no replacement count is asserted here.

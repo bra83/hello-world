@@ -593,3 +593,44 @@ test('Angel climax changes scene and completes only after authored crisis and re
  const reopened=new AdventureRuntime(m,{rng,state:rt.snapshot()});
  assert.equal(reopened.state.completedObjectiveIds.includes('as_obj_survive_night'),true);
 });
+
+test('controller completion cannot override authored conditions, fabricate another module or duplicate legacy after reload',async()=>{
+ const {CyberpunkAdventureController}=await import('../runtime/cyberpunk_adventure_controller_v2.js');
+ const m=get('tales_red_agents_of_desire'),seed=new AdventureRuntime(m,{rng});await seed.start();
+ let character={characterId:'complete-audit',campaignState:{adventureState:seed.snapshot()}},saved=null,reject=false,saves=0;
+ const setup=()=>{
+  const ctl=new CyberpunkAdventureController({getCharacter:()=>character,saveCharacter:async c=>{
+   saves++;if(reject)return {ok:false};saved=JSON.parse(JSON.stringify(c));return {ok:true};
+  }});ctl.registry.register(m);return ctl;
+ };
+ let ctl=setup();
+ await assert.rejects(ctl.completeActiveAdventure({summary:'premature'}),/ADVENTURE_COMPLETION_CONDITIONS_NOT_MET/);
+ assert.equal(saves,0);assert.equal(character.campaignState.adventureState.status,'ACTIVE');
+ character.campaignState.adventureState.flags.aod_resolution_complete=true;
+ await assert.rejects(ctl.completeActiveAdventure({moduleId:'wrong-module'}),/ADVENTURE_OUTCOME_ID_MISMATCH/);
+ reject=true;
+ await assert.rejects(ctl.completeActiveAdventure({summary:'completed'}),/COMPLETE_ADVENTURE_SAVE_FAILED/);
+ assert.equal(character.campaignState.adventureState.status,'ACTIVE');
+ assert.equal(character.continuityLegacy,undefined);
+ assert.equal(character.campaignState.continuityLegacy,undefined);
+ assert.equal(ctl.continuity.legacyByCharacterId.has(character.characterId),false);
+ reject=false;
+ await Promise.all([ctl.completeActiveAdventure({summary:'completed'}),ctl.completeActiveAdventure({summary:'duplicate'})]);
+ assert.equal(saved.campaignState.adventureState.status,'COMPLETED');
+ assert.equal(saved.continuityLegacy.deeds.length,1);
+ assert.deepEqual(saved.continuityLegacy.completedAdventures,[m.id]);
+ character=JSON.parse(JSON.stringify(saved));ctl=setup();
+ await ctl.completeActiveAdventure({summary:'duplicate after reopen'});
+ assert.equal(character.continuityLegacy.deeds.length,1);
+ assert.equal(saves,2);
+});
+test('controller manual completion refuses failed adventure even if success flag is present',async()=>{
+ const {CyberpunkAdventureController}=await import('../runtime/cyberpunk_adventure_controller_v2.js');
+ const m=get('tales_red_agents_of_desire'),rt=new AdventureRuntime(m,{rng});await rt.start();
+ rt.state.status='FAILED';rt.state.flags.aod_resolution_complete=true;
+ const character={characterId:'failed-audit',campaignState:{adventureState:rt.snapshot()}};
+ const ctl=new CyberpunkAdventureController({getCharacter:()=>character,saveCharacter:async()=>{throw Error('must not save')}});
+ ctl.registry.register(m);
+ await assert.rejects(ctl.completeActiveAdventure(),/ADVENTURE_ALREADY_FAILED/);
+ assert.equal(character.campaignState.adventureState.status,'FAILED');
+});
