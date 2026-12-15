@@ -36,10 +36,26 @@ fs.mkdirSync(output, {recursive:true});
       }
     }
     await page.locator('.bottom-nav [data-tab="table"]').click();
-    // Change the observed labels, then require the event loop to reach a timer.
-    await page.evaluate(() => {document.querySelector('#tableLocation').textContent='Kabuki';document.querySelector('#tableScene').textContent='Mercado';});
-    const heartbeat = await page.evaluate(() => new Promise(resolve => setTimeout(() => resolve(document.querySelector('#homeContinueMeta').textContent), 30)));
-    assert.equal(heartbeat, 'Kabuki • Mercado');
+    // Observe the synthetic update in the same task's microtask checkpoint:
+    // asynchronous boot/session renders may legitimately restore the real scene later.
+    const heartbeat = await page.evaluate(async () => {
+      const loc=document.querySelector('#tableLocation'), scene=document.querySelector('#tableScene');
+      const original=[loc.textContent,scene.textContent];
+      loc.textContent='Kabuki';scene.textContent='Mercado';
+      await Promise.resolve();
+      const changed=document.querySelector('#homeContinueMeta').textContent;
+      const replacement=loc.cloneNode(true);replacement.textContent='Watson';loc.replaceWith(replacement);
+      await Promise.resolve();
+      const replaced=document.querySelector('#homeContinueMeta').textContent;
+      replacement.replaceWith(loc);loc.textContent=original[0];scene.textContent=original[1];
+      await Promise.resolve();
+      const restored=document.querySelector('#homeContinueMeta').textContent;
+      await new Promise(resolve=>setTimeout(resolve,30));
+      return {changed,replaced,restored,expected:original.map(x=>x.trim()).filter(Boolean).join(' • ')||'Retomar a última cena'};
+    });
+    assert.equal(heartbeat.changed, 'Kabuki • Mercado');
+    assert.equal(heartbeat.replaced, 'Watson • Mercado');
+    assert.equal(heartbeat.restored, heartbeat.expected);
     await page.locator('.mobile-campaign > summary').click();
     await page.locator('#adventureImportDetails > summary').click();
     assert.equal(await page.locator('#adventureJsonFileInput').isVisible(),true);

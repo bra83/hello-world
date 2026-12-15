@@ -265,8 +265,17 @@ bind('#homeDatabaseBtn','click',()=>activateTab('library'));
 bind('#moreHomeBtn','click',()=>activateTab('table'));
 const syncHomeMeta=()=>{const out=$('#homeContinueMeta'),loc=$('#tableLocation')?.textContent?.trim(),scene=$('#tableScene')?.textContent?.trim();if(out){const next=[loc,scene].filter(Boolean).join(' • ')||'Retomar a última cena';if(out.textContent!==next)out.textContent=next}};
 syncHomeMeta();
-// Observe only the two source labels; never observe the destination we write.
-for(const id of ['tableLocation','tableScene']){const el=document.getElementById(id);if(el)new MutationObserver(syncHomeMeta).observe(el,{subtree:true,childList:true,characterData:true});}
+// Observe the stable scene container, including replacement of either source label.
+// Ignore all unrelated changes and never react to writes to the destination.
+const sceneLabelSelector='#tableLocation,#tableScene';
+const isSceneLabel=node=>node?.nodeType===1&&(node.matches(sceneLabelSelector)||node.querySelector(sceneLabelSelector));
+const sceneRoot=$('#tab-table');
+if(sceneRoot)new MutationObserver(records=>{
+ if(records.some(record=>{
+  const target=record.target.nodeType===1?record.target:record.target.parentElement;
+  return target?.closest(sceneLabelSelector)||[...record.addedNodes,...record.removedNodes].some(isSceneLabel);
+ }))syncHomeMeta();
+}).observe(sceneRoot,{subtree:true,childList:true,characterData:true});
 
 const relocateSheetVitals=()=>{
   const vitals=$('#sheetVitals'),stats=$('#sheetStats')?.closest('.panel');
