@@ -464,4 +464,63 @@ class MediaDiceSpeechTest {
   }
  }
 
+
+ @Test fun gThreeSessionNativeCampaignContinuity() {
+  val id="cpred_three_session_native_"+java.util.UUID.randomUUID()
+  val db=androidx.room.Room.databaseBuilder(ctx,CyberpunkCharacterDatabase::class.java,"cyberpunk-red-adapter.sqlite3").allowMainThreadQueries().build()
+  val dao=db.characters()
+  val initial=JSONObject().put("characterId",id).put("name","Audit three sessions").put("role","netrunner").put("roleAbilityRank",4)
+    .put("roleAbilityState",JSONObject().put("interfaceRank",4))
+    .put("roleHistory",org.json.JSONArray().put(JSONObject().put("role","netrunner").put("rank",4).put("active",true)))
+    .put("stats",JSONObject().put("INT",6).put("REF",6).put("BODY",6).put("EMP",5))
+    .put("skills",JSONObject().put("perception",4)).put("improvementPoints",200)
+    .put("derived",JSONObject().put("hp",40).put("maxHp",40).put("humanity",50).put("maxHumanity",50).put("sp",0))
+    .put("economy",JSONObject().put("eurobucks",1000).put("equipmentBudget",0))
+    .put("inventory",org.json.JSONArray()).put("campaignState",JSONObject().put("campaignId","audit-three").put("worldClock",JSONObject().put("elapsedMinutes",0)))
+  runBlocking{dao.upsert(CyberpunkCharacterEntity(id,initial.toString(),System.currentTimeMillis()))}
+  fun saved()=JSONObject(runBlocking{dao.get(id)}!!.characterJson)
+  fun act(host:BarbaraRuntime,a:JSONObject)=host.resolveAdventureRuleAction(JSONObject().put("characterId",id).put("action",a))
+  fun request(type:String,key:String)=JSONObject().put("type",type).put("id",key)
+  val catalog=JSONObject(ctx.assets.open("web/app/data/equipment_catalog.json").bufferedReader().use{it.readText()}).getJSONArray("items")
+  val item=(0 until catalog.length()).map{catalog.getJSONObject(it)}.first{it.optString("category")=="ammo" && it.optInt("price") in 1..100 && it.optInt("quantity")>1}
+  val buy=request("PURCHASE","buy-1").put("itemId",item.getString("id")).put("quantity",2)
+  val time=request("WORLD_TIME_ADVANCE","travel-1").put("minutes",60)
+  val damage=request("DAMAGE","damage-1").put("formula","1d6")
+  val ip=request("IMPROVE_SKILL","improve-1").put("skillId","perception")
+  val sell=request("SALE","sell-1").put("itemId",item.getString("id")).put("quantity",1)
+  val net=request("NETRUN","net-1").put("operation","JACK_IN").put("architectureId","ssp_net_arch_01").put("netTurnId","net-t1")
+  try{
+   val first=BarbaraRuntime(ctx)
+   try{
+    val result=act(first,buy);assertTrue(result.toString(),result.optBoolean("ok"))
+    assertEquals(2*item.getInt("quantity"),saved().getJSONArray("inventory").getJSONObject(0).getInt("quantity"))
+    assertEquals(1000-2*item.getInt("price"),saved().getJSONObject("economy").getInt("eurobucks"))
+    assertTrue(act(first,time).optBoolean("ok"))
+   }finally{first.close()}
+   val second=BarbaraRuntime(ctx)
+   var hp=0
+   try{
+    assertTrue(act(second,buy).optBoolean("replayed"))
+    assertTrue(act(second,time).optBoolean("replayed"))
+    assertEquals(60,saved().getJSONObject("campaignState").getJSONObject("worldClock").getInt("elapsedMinutes"))
+    assertTrue(act(second,net).optBoolean("ok"))
+    val hit=act(second,damage);assertTrue(hit.toString(),hit.optBoolean("ok"));hp=hit.getInt("hpAfter")
+    assertTrue(hp in 34..39)
+   }finally{second.close()}
+   val third=BarbaraRuntime(ctx)
+   try{
+    assertTrue(act(third,damage).optBoolean("replayed"));assertEquals(hp,saved().getJSONObject("derived").getInt("hp"))
+    assertTrue(act(third,net).optBoolean("replayed"))
+    assertTrue(act(third,ip).optBoolean("ok"));assertTrue(act(third,ip).optBoolean("replayed"))
+    assertEquals(100,saved().getInt("improvementPoints"))
+    assertTrue(act(third,sell).optBoolean("ok"));assertTrue(act(third,sell).optBoolean("replayed"))
+    val end=saved()
+    assertEquals(1000-item.getInt("price"),end.getJSONObject("economy").getInt("eurobucks"))
+    assertEquals(item.getInt("quantity"),end.getJSONArray("inventory").getJSONObject(0).getInt("quantity"))
+    assertEquals(hp,end.getJSONObject("derived").getInt("hp"))
+    assertEquals(60,end.getJSONObject("campaignState").getJSONObject("worldClock").getInt("elapsedMinutes"))
+    println("NATIVE_THREE_SESSION_CAMPAIGN_PASS: real host operations, same Room row, 3 runtime instances")
+   }finally{third.close()}
+  }finally{runBlocking{dao.delete(id)};db.close()}
+ }
 }

@@ -905,10 +905,9 @@ class BarbaraRuntime(private val context: Context) {
                 require(beforeBudget < total) { "Orçamento inicial disponível deve ser usado primeiro" }
                 require(beforeCash >= total) { "Eurobucks insuficientes" }
                 val categoryRank = priceCategoryRank(unitPrice)
-                val role = previous.optString("role").lowercase()
-                val roleRank = previous.optInt("roleAbilityRank", 0)
+                val roleRank = CpredRoleAdvancement.rankOf(previous,"fixer")
                 val nightMarket = previous.optJSONObject("campaignState")?.optJSONObject("market")?.optBoolean("nightMarketActive", false) ?: false
-                val maxRank = if (role == "fixer") fixerReachRank(roleRank, nightMarket) else 4
+                val maxRank = fixerReachRank(roleRank,nightMarket)
                 require(categoryRank <= maxRank) { "Acesso de mercado insuficiente" }
                 require(afterCash == beforeCash - total && afterBudget == beforeBudget) { "Débito de eurobucks divergente" }
             }
@@ -3860,59 +3859,22 @@ class BarbaraRuntime(private val context: Context) {
                         replay.optInt("quantity") != quantity) return denyTrade("TRADE_IDEMPOTENCY_CONFLICT")
                     return JSONObject(replay.toString()).put("replayed", true)
                 }
-                val economy = c.optJSONObject("economy")
-                val balance = economy?.optInt("eurobucks", c.optInt("eurobucks", c.optInt("cash", -1))) ?: c.optInt("eurobucks", c.optInt("cash", -1))
-                if (balance < 0) return denyTrade("CHARACTER_BALANCE_REQUIRED")
-                val inv = c.optJSONArray("inventory") ?: JSONArray().also { c.put("inventory", it) }
-                val unitValue = if (type == "PURCHASE") catalogUnitPrice else catalogUnitPrice / 2
-                if (unitValue <= 0 || unitValue > Int.MAX_VALUE / quantity) return denyTrade("INVALID_CANONICAL_PRICE")
-                val total = unitValue * quantity
-                // UI/LLM may not authorize an arbitrary price.
-                if ((action.has("price") && action.optInt("price", -1) != total) ||
-                    (action.has("amount") && action.optInt("amount", -1) != total))
+                val balance = c.optJSONObject("economy")?.optInt("eurobucks", c.optInt("eurobucks", c.optInt("cash", -1))) ?: c.optInt("eurobucks", c.optInt("cash", -1))
+                val reach = fixerReachRank(CpredRoleAdvancement.rankOf(c,"fixer"),campaign.optJSONObject("market")?.optBoolean("nightMarketActive",false)==true)
+                val trade = CpredCampaignLedger.trade(c,catalogItem,type,quantity,priceCategoryRank(catalogUnitPrice)<=reach)
+                if(!trade.optBoolean("ok"))return denyTrade(trade.optString("reason"))
+                val total=trade.getInt("amountEb")
+                if ((action.has("price") && action.optInt("price",-1)!=total)||(action.has("amount")&&action.optInt("amount",-1)!=total))
                     return denyTrade("TRADE_PRICE_MISMATCH")
-                var owned = -1
-                for (i in 0 until inv.length()) {
-                    val row = inv.optJSONObject(i) ?: continue
-                    if (row.optString("itemId", row.optString("id")) == itemId) {
-                        owned = i
-                        break
-                    }
-                }
-                val newBalance: Int
-                if (type == "PURCHASE") {
-                    val nightMarket = campaign.optJSONObject("market")?.optBoolean("nightMarketActive", false) ?: false
-                    val reach = fixerReachRank(CpredRoleAdvancement.rankOf(c,"fixer"),nightMarket)
-                    if (priceCategoryRank(catalogUnitPrice) > reach) return denyTrade("MARKET_ACCESS_INSUFFICIENT")
-                    if (balance < total) return denyTrade("INSUFFICIENT_FUNDS")
-                    if (owned >= 0) {
-                        val row = inv.getJSONObject(owned)
-                        val oldQuantity = row.optInt("quantity", 1)
-                        if (oldQuantity < 0 || oldQuantity > Int.MAX_VALUE - quantity) return denyTrade("INVENTORY_QUANTITY_OVERFLOW")
-                        row.put("quantity", oldQuantity + quantity)
-                    } else {
-                        inv.put(JSONObject().put("itemId", itemId).put("quantity", quantity)
-                            .put("equipped", false))
-                    }
-                    newBalance = balance - total
-                } else {
-                    if (owned < 0) return denyTrade("ITEM_NOT_OWNED")
-                    val row = inv.getJSONObject(owned)
-                    val available = row.optInt("quantity", 1)
-                    if (available < quantity || available <= 0) return denyTrade("INSUFFICIENT_OWNED_QUANTITY")
-                    if (row.optBoolean("equipped") || row.optBoolean("installed") ||
-                        row.optBoolean("bound") || row.optBoolean("nonTransferable"))
-                        return denyTrade("ITEM_NOT_TRANSFERABLE")
-                    if (balance > Int.MAX_VALUE - total) return denyTrade("BALANCE_OVERFLOW")
-                    if (available == quantity) inv.remove(owned) else row.put("quantity", available - quantity)
-                    newBalance = balance + total
-                }
-                c.put("eurobucks", newBalance).put("cash", newBalance)
-                (economy ?: JSONObject().also { c.put("economy", it) }).put("eurobucks", newBalance)
+                val updated=trade.getJSONObject("character")
+                val newBalance=updated.getJSONObject("economy").getInt("eurobucks")
+                for(field in listOf("inventory","economy","eurobucks","cash"))c.put(field,updated.get(field))
+                val unitValue=catalogUnitPrice
                 val receipt = JSONObject().put("ok", true).put("resolved", true).put("blocked", false)
                     .put("authority", "barbara-host-bridge").put("actionId", actionId).put("type", type)
                     .put("idempotencyKey", key).put("itemId", itemId).put("quantity", quantity)
-                    .put("unitPrice", unitValue).put("amountEb", total).put("cashBefore", balance)
+                    .put("unitPrice", unitValue).put("unitQuantity",trade.getInt("unitQuantity")).put("currencySource",trade.getString("currencySource"))
+                    .put("amountEb", total).put("cashBefore", balance)
                     .put("cashAfter", newBalance).put("passed", true).put("persisted", true)
                     .put("outcome", if (type == "PURCHASE") "PURCHASED" else "SOLD")
                 // Receipt, inventory and balance live in ONE atomic Room row.
@@ -4752,6 +4714,57 @@ object CpredCampaignLedger {
             if(!same(a,b))return false
         }
         return true
+    }
+    // Same market price and pack quantity as the canonical economy adapter.
+    fun trade(c:JSONObject,item:JSONObject,type:String,quantity:Int,marketAllowed:Boolean):JSONObject {
+        val id=item.optString("id")
+        val price=intValue(item.opt("priceEb")?:item.opt("costEb")?:item.opt("price"))?:return deny("CANONICAL_ITEM_PRICE_REQUIRED")
+        val unit=intValue(item.opt("quantity")?:1)?:return deny("INVALID_TRADE_QUANTITY")
+        if(id.isBlank()||type !in setOf("PURCHASE","SALE")||quantity !in 1..100||price<=0||unit<=0||price>Int.MAX_VALUE/quantity||unit>Int.MAX_VALUE/quantity)return deny("INVALID_CANONICAL_PRICE_OR_QUANTITY")
+        val total=price*quantity;val units=unit*quantity
+        val out=JSONObject(c.toString());val economy=out.optJSONObject("economy")?:JSONObject()
+        val cash=intValue(economy.opt("eurobucks")?:out.opt("eurobucks")?:out.opt("cash"))?:return deny("CHARACTER_BALANCE_REQUIRED")
+        val budget=intValue(economy.opt("equipmentBudget")?:0)?:return deny("INVALID_EQUIPMENT_BUDGET")
+        if(cash<0||budget<0)return deny("INVALID_TRADE_BALANCE")
+        val inv=out.optJSONArray("inventory")?:JSONArray()
+        fun matches(row:JSONObject)=row.optString("itemId",row.optString("id"))==id
+        fun protected(row:JSONObject)=listOf("equipped","installed","bound","nonTransferable").any{row.optBoolean(it)}
+        var balance=cash;var remainingBudget=budget;var currency="eurobucks"
+        if(type=="PURCHASE"){
+            if(budget>=total){remainingBudget-=total;currency="equipmentBudget"}else{
+                if(!marketAllowed)return deny("MARKET_ACCESS_INSUFFICIENT")
+                if(cash<total)return deny("INSUFFICIENT_FUNDS")
+                balance-=total
+            }
+            val stackable=item.optString("category") in setOf("ammo","consumable")
+            val stack=if(stackable)(0 until inv.length()).mapNotNull{inv.optJSONObject(it)}.firstOrNull{matches(it)&&!protected(it)}else null
+            if(stack!=null){val have=intValue(stack.opt("quantity")?:1)?:return deny("INVALID_OWNED_QUANTITY");if(have<0||have>Int.MAX_VALUE-units)return deny("INVENTORY_QUANTITY_OVERFLOW");stack.put("quantity",have+units)}
+            else inv.put(JSONObject().put("itemId",id).put("quantity",units).put("equipped",false).put("ammo",item.opt("magazine")?:JSONObject.NULL))
+        }else{
+            if(cash>Int.MAX_VALUE-total)return deny("BALANCE_OVERFLOW")
+            var available=0L
+            for(idx in 0 until inv.length()){
+                val row=inv.optJSONObject(idx)?:continue
+                if(!matches(row))continue
+                if(protected(row))return deny("ITEM_NOT_TRANSFERABLE")
+                val have=intValue(row.opt("quantity")?:1)?:return deny("INVALID_OWNED_QUANTITY")
+                if(have<0)return deny("INVALID_OWNED_QUANTITY")
+                available+=have.toLong()
+            }
+            if(available<units)return deny(if(available==0L)"ITEM_NOT_OWNED" else "INSUFFICIENT_OWNED_QUANTITY")
+            var left=units
+            for(idx in inv.length()-1 downTo 0){
+                if(left==0)break
+                val row=inv.optJSONObject(idx)?:continue
+                if(!matches(row))continue
+                val have=row.optInt("quantity",1);val take=minOf(have,left);left-=take
+                if(have==take)inv.remove(idx)else row.put("quantity",have-take)
+            }
+            balance+=total
+        }
+        economy.put("eurobucks",balance).put("equipmentBudget",remainingBudget)
+        out.put("inventory",inv).put("economy",economy).put("cash",balance).put("eurobucks",balance)
+        return JSONObject().put("ok",true).put("character",out).put("amountEb",total).put("unitQuantity",unit).put("currencySource",currency)
     }
     fun creditWallet(c:JSONObject,amount:Int):JSONObject {
         val old=intValue(c.optJSONObject("economy")?.opt("eurobucks")?:c.opt("eurobucks")?:c.opt("cash"))
