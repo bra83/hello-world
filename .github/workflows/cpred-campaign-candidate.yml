@@ -2,13 +2,15 @@ name: Cyberpunk RED campaign candidate — clean build and Android validation
 on:
   push:
     branches: [audit/cpred-r584-campaign-20261208]
-    paths: ['.github/workflows/cpred-campaign-candidate.yml']
+    paths:
+      - '.github/workflows/cpred-campaign-candidate.yml'
+      - 'cyberpunk-red/**'
   workflow_dispatch:
 concurrency:
   group: cpred-campaign-candidate-${{ github.ref }}
   cancel-in-progress: true
 permissions:
-  contents: write
+  contents: read
   actions: read
 jobs:
   build:
@@ -162,15 +164,6 @@ jobs:
           name: cpred-campaign-candidate-${{ github.sha }}
           path: deliverables/
           if-no-files-found: error
-      - name: Publish uniquely identified development candidate
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          TAG="cpred-campaign-candidate-${GITHUB_SHA:0:12}"
-          printf '%s\n' "Development candidate, exact commit $GITHUB_SHA." "Debug certificate: NOT an upgrade of existing signed installations. Preserve all existing saves and do not uninstall the prior app." "Browser, source and Android emulator gates passed for this build; physical A57 tests and comprehensive campaign homologation remain pending." > release-notes.txt
-          gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "Cyberpunk RED campaign candidate ${GITHUB_SHA:0:12} — DEBUG" --notes-file release-notes.txt deliverables/BRASEIRO_CYBERPUNK_RED_CAMPAIGN_DEBUG_NAO_ATUALIZA.apk deliverables/SHA256SUMS.txt deliverables/apksigner.log deliverables/source-commit.txt
       - name: Retain failure diagnostics without publishing an APK
         if: failure()
         uses: actions/upload-artifact@v4
