@@ -16,7 +16,7 @@ export class BarbaraHostBridge {
   async saveCharacter(character, opts = {}){
     if(this.host?.characters?.upsert){
       const out = await this.host.characters.upsert(character.characterId, character, opts);
-      if(out?.ok && Number.isFinite(Number(out.stateVersion))) character.stateVersion = Number(out.stateVersion);
+      if(out?.ok === true && out.replayed !== true && Number.isSafeInteger(out.stateVersion) && out.stateVersion > 0 && out.stateVersion >= (Number.isSafeInteger(character.stateVersion) ? character.stateVersion : 0)) character.stateVersion = out.stateVersion;
       return out;
     }
     const nextVersion = Number(character.stateVersion || 0) + 1;
@@ -100,7 +100,7 @@ export class BarbaraHostBridge {
   async commitMechanic(action,character,evidence={},mechanic='combat'){
     if(this.host?.world?.commitMechanic){
       const out = await this.host.world.commitMechanic({characterId:character.characterId,mechanic,action,evidence,character});
-      if(out?.ok && Number.isFinite(Number(out.stateVersion))) character.stateVersion = Number(out.stateVersion);
+      if(out?.ok === true && out.replayed !== true && Number.isSafeInteger(out.stateVersion) && out.stateVersion > 0 && out.stateVersion >= (Number.isSafeInteger(character.stateVersion) ? character.stateVersion : 0)) character.stateVersion = out.stateVersion;
       return out;
     }
     return this.saveCharacter(character);

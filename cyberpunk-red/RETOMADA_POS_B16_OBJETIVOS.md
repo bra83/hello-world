@@ -73,3 +73,9 @@ Escopo: branch audit/cpred-r584-campaign-20261208; não substitui a matriz B16 d
 ## Integração seletiva Antigravity — 15/12/2026
 
 Patch local b9008d126e44025bd1d059ff6e2cda1217432e51, SHA-256 1c46dc3858be82a0b208abdb6d3ff185106ddc9701a0047593625c4eb03970cd. Base remota 88eeb19a92f13560bcad8247dfd28ccef430267b. Incorporados: observador de cena no Android reconstruído, sincronização de versões do bridge, lock entre instâncias, CAS, proteção IP e recibo NET com versão persistida, bump 4185. Teste g ampliado com CAS/IP/replay sem alternar arquiteturas ou estourar ações. Não incorporadas ainda: topologias sem conferência independente do PDF e compatibilidade de consumidor, Zap/Slide com defesa/REZ fornecidos pelo chamador, Scanner/Cloak sem autoridade, dano genérico em Jack Out forçado. O APK debug local não é candidato homologada nem atualização V1. Validar CI do commit resultante antes de qualquer assinatura.
+
+## Correção do gate Android e proteção de versão — 4.1.86
+
+- CI Android 49566035470: compilação, integridade do debug e 7/7 JUnit aprovados; execução global falhou porque println do teste não apareceu em instrumentation.log. Fonte 49566035436 aprovada; 376/376 JS. Não houve publicação de APK. Diagnóstico artifact 16893531339.
+- Gate agora remove evidência prévia e lê arquivo privado explícito produzido pelo teste após todas as asserções e cleanup, mantendo 7/7 obrigatório. Novas asserções confirmam não-mutação por ZAP/SLIDE não implementados, troca de arquitetura conectada e SCANNER sem autoridade no resolvedor genérico. Não confundem bloqueio com implementação.
+- Bridge real e overlay empacotado rejeitam recibos antigos/replay, null, texto e revisões fracionárias/fora de faixa; teste executa as duas cópias. Versão 4186. Aguardando nova CI; assinatura V1 continua inalterada.

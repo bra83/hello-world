@@ -287,13 +287,14 @@ def apply(root):
     if host_bridge.exists():
         s = host_bridge.read_text(encoding='utf-8')
         old_save = "if(this.host?.characters?.upsert) return this.host.characters.upsert(character.characterId, character, opts);"
-        new_save = "if(this.host?.characters?.upsert){const out=await this.host.characters.upsert(character.characterId, character, opts);if(out?.ok&&Number.isFinite(Number(out.stateVersion)))character.stateVersion=Number(out.stateVersion);return out;}"
+        new_save = "if(this.host?.characters?.upsert){const out=await this.host.characters.upsert(character.characterId, character, opts);if(out?.ok === true && out.replayed !== true && Number.isSafeInteger(out.stateVersion) && out.stateVersion > 0 && out.stateVersion >= (Number.isSafeInteger(character.stateVersion) ? character.stateVersion : 0))character.stateVersion=out.stateVersion;return out;}"
         old_mech = "if(this.host?.world?.commitMechanic)return this.host.world.commitMechanic({characterId:character.characterId,mechanic,action,evidence,character});"
-        new_mech = "if(this.host?.world?.commitMechanic){const out=await this.host.world.commitMechanic({characterId:character.characterId,mechanic,action,evidence,character});if(out?.ok&&Number.isFinite(Number(out.stateVersion)))character.stateVersion=Number(out.stateVersion);return out;}"
-        if old_save in s:
-            s = s.replace(old_save, new_save, 1)
-        if old_mech in s:
-            s = s.replace(old_mech, new_mech, 1)
+        new_mech = "if(this.host?.world?.commitMechanic){const out=await this.host.world.commitMechanic({characterId:character.characterId,mechanic,action,evidence,character});if(out?.ok === true && out.replayed !== true && Number.isSafeInteger(out.stateVersion) && out.stateVersion > 0 && out.stateVersion >= (Number.isSafeInteger(character.stateVersion) ? character.stateVersion : 0))character.stateVersion=out.stateVersion;return out;}"
+        for old, new in ((old_save, new_save), (old_mech, new_mech)):
+            if s.count(old) == 1:
+                s = s.replace(old, new, 1)
+            elif new not in s:
+                raise RuntimeError('Expected stateVersion bridge anchor missing or ambiguous')
         host_bridge.write_text(s, encoding='utf-8')
         print('Patched web/core_bridge/barbara_host_bridge.js stateVersion sync')
 

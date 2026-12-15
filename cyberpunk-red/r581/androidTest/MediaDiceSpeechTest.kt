@@ -526,8 +526,24 @@ class MediaDiceSpeechTest {
     assertEquals(item.getInt("quantity"),end.getJSONArray("inventory").getJSONObject(0).getInt("quantity"))
     assertEquals(hp,end.getJSONObject("derived").getInt("hp"))
     assertEquals(60,end.getJSONObject("campaignState").getJSONObject("worldClock").getInt("elapsedMinutes"))
-    println("NATIVE_THREE_SESSION_CAMPAIGN_PASS: real host operations, same Room row, 3 runtime instances")
+    // Unsupported contest operations must not mutate or consume the canonical state.
+    val beforeDenied=saved().toString()
+    val newNet={op:String,key:String,arch:String->request("NETRUN",key).put("operation",op).put("architectureId",arch).put("netTurnId","net-t1")}
+    for(op in listOf("ZAP","SLIDE")){
+     val denied=act(third,newNet(op,"deny-"+op,"ssp_net_arch_01").put("targetDefense",0).put("targetRez",1))
+     assertEquals("NET_COMBAT_CONTEST_RESOLVER_REQUIRED",denied.optString("reason"))
+     assertFalse(denied.optBoolean("ok"));assertEquals(beforeDenied,saved().toString())
+    }
+    val switched=act(third,newNet("PATHFINDER","deny-switch","ssp_net_arch_02").put("floor",1).put("dv",0))
+    assertEquals("NET_ARCHITECTURE_SWITCH_WHILE_CONNECTED",switched.optString("reason"))
+    assertEquals(beforeDenied,saved().toString())
+    val scanner=act(third,newNet("SCANNER","deny-scanner","ssp_net_arch_01"))
+    assertEquals("UNIMPLEMENTED_NET_OPERATION",scanner.optString("reason"))
+    assertEquals(beforeDenied,saved().toString())
    }finally{third.close()}
   }finally{runBlocking{dao.delete(id)};db.close()}
+  // Instrumentation captures stdout differently on Android; publish only AFTER every
+  // assertion and cleanup succeeds. CI deletes this proof before running the tests.
+  File(ctx.filesDir,"native-three-session-proof.txt").writeText("NATIVE_THREE_SESSION_CAMPAIGN_PASS: real host operations, same Room row, 3 runtime instances\n")
  }
 }

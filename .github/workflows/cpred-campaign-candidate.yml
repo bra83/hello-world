@@ -71,7 +71,10 @@ jobs:
           javac -cp /tmp/json.jar -d /tmp/cpred-contracts cyberpunk-red/r580/native/PhysicalDiceEngine.java cyberpunk-red/r580/native/DiceRollSpec.java cyberpunk-red/r580/native/GeminiSpeechWire.java cyberpunk-red/r580/native/NativeNarrationPlan.java cyberpunk-red/r580/native/BraseiroAndroidTtsPolicy.java cyberpunk-red/r580/tests/ContractTest.java
           java -cp /tmp/json.jar:/tmp/cpred-contracts ContractTest | tee contracts.log
       - name: Full adventure and rules regression
-        run: node --test cyberpunk-red/adventure-engine/tests/*.test.mjs | tee rules-regression.log
+        run: |
+          node --test cyberpunk-red/adventure-engine/tests/*.test.mjs | tee rules-regression.log
+          node --test cyberpunk-red/r584/tests/host_bridge_version.test.mjs | tee host-bridge-version.log
+          CPRED_TEST_PACKAGED_BRIDGE="$PWD/build-source/android/app/src/main/assets/web/core_bridge/barbara_host_bridge.js" node --test cyberpunk-red/r584/tests/host_bridge_version.test.mjs | tee host-bridge-packaged.log
       - name: Retain persistence and failure recovery regressions
         run: |
           python cyberpunk-red/r575/tests/state_budget.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched | tee state-budget.log
@@ -143,11 +146,13 @@ jobs:
             adb install -r build-source/android/app/build/outputs/apk/debug/app-debug.apk
             mkdir -p evidence/android
             adb install -r build-source/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell run-as com.braseiro.cyberpunkred rm -f files/native-three-session-proof.txt
             adb shell am instrument -w -e class com.braseiro.cyberpunkred.MediaDiceSpeechTest com.braseiro.cyberpunkred.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.log
             adb logcat -d > evidence/android/instrumentation-logcat.txt
             adb exec-out screencap -p > evidence/android/instrumentation-final.png
             for name in r580-scene-imported r580-dice-moving r580-dice-result r580-gemini-failure; do adb exec-out run-as com.braseiro.cyberpunkred cat files/$name.png > evidence/android/$name.png 2>/dev/null || true; done
-            python -c "from pathlib import Path; s=Path('instrumentation.log').read_text(); assert 'OK (7 tests)' in s and 'FAILURES' not in s and 'NATIVE_THREE_SESSION_CAMPAIGN_PASS' in s, s"
+            adb exec-out run-as com.braseiro.cyberpunkred cat files/native-three-session-proof.txt > evidence/android/native-three-session-proof.txt
+            python -c "from pathlib import Path; s=Path('instrumentation.log').read_text(); p=Path('evidence/android/native-three-session-proof.txt').read_text(); assert 'OK (7 tests)' in s and 'FAILURES' not in s and p.strip() == 'NATIVE_THREE_SESSION_CAMPAIGN_PASS: real host operations, same Room row, 3 runtime instances', (s,p)"
             python cyberpunk-red/r579/tests/android_flow.py build-source/android/app/build/outputs/apk/debug/app-debug.apk evidence/android
       - name: Package candidate evidence and APK only after all gates pass
         run: |
@@ -155,7 +160,7 @@ jobs:
           mkdir -p deliverables
           cp build-source/android/app/build/outputs/apk/debug/app-debug.apk deliverables/BRASEIRO_CYBERPUNK_RED_CAMPAIGN_DEBUG_NAO_ATUALIZA.apk
           cp source-commit.txt assembled-source-sha256.txt apksigner.log deliverables/
-          cp navigation.log android-build.log characters.log narrative.log contracts.log choices.log media.log instrumentation.log opening.log opening-ui.log settings-ui.log state-budget.log start-failure.log failure-status.log grounding-ui.log rules-regression.log deliverables/
+          cp navigation.log android-build.log characters.log narrative.log contracts.log choices.log media.log instrumentation.log opening.log opening-ui.log settings-ui.log state-budget.log start-failure.log failure-status.log grounding-ui.log rules-regression.log host-bridge-version.log host-bridge-packaged.log deliverables/
           cp -r evidence deliverables/
           (cd deliverables && sha256sum *.apk > SHA256SUMS.txt)
       - name: Retain candidate and evidence
