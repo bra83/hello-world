@@ -22,16 +22,16 @@ def apply(root):
     config = gradle.read_text(encoding="utf-8")
     if 'versionCode = 4183' not in config or 'versionName = "4.1.83"' not in config:
         raise RuntimeError("Wrong base version: need patched 4.1.83 before applying R584")
-    config = config.replace("versionCode = 4183", "versionCode = 4186")
-    config = config.replace('versionName = "4.1.83"', 'versionName = "4.1.86"')
+    config = config.replace("versionCode = 4183", "versionCode = 4187")
+    config = config.replace('versionName = "4.1.83"', 'versionName = "4.1.87"')
     gradle.write_text(config, encoding="utf-8")
 
     index = root / "app/src/main/assets/web/app/index.html"
     html = index.read_text(encoding="utf-8")
     if "build=4183" not in html:
         raise RuntimeError("Missing R583 web cache-buster")
-    index.write_text(html.replace("build=4183", "build=4186"), encoding="utf-8")
-    print("R584_ATLAS_TOKEN_PASS: 84px nominal; 64-104px screen clamp; world position unchanged; 4.1.86/4186")
+    index.write_text(html.replace("build=4183", "build=4187"), encoding="utf-8")
+    print("R584_ATLAS_TOKEN_PASS: 84px nominal; 64-104px screen clamp; world position unchanged; 4.1.87/4187")
 
 if __name__ == "__main__":
     apply(sys.argv[1])

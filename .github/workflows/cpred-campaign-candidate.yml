@@ -73,6 +73,16 @@ jobs:
       - name: Full adventure and rules regression
         run: |
           node --test cyberpunk-red/adventure-engine/tests/*.test.mjs | tee rules-regression.log
+          NET_ADAPTER=$(find build-source/android/app/src/main/assets/web -path '*/adapter/cpred_netrun.js' -type f)
+          test "$(printf '%s\n' "$NET_ADAPTER" | wc -l)" -eq 1
+          test -f "$NET_ADAPTER"
+          cmp "$NET_ADAPTER" cyberpunk-red/adventure-engine/adapter/cpred_netrun.js
+          NET_DIR=$(dirname "$NET_ADAPTER")
+          mkdir -p /tmp/cpred-built-net/adapter /tmp/cpred-built-net/tests
+          cp "$NET_DIR/cpred_netrun.js" "$NET_DIR/cpred_combat.js" /tmp/cpred-built-net/adapter/
+          printf '{"type":"module"}\n' > /tmp/cpred-built-net/package.json
+          cp cyberpunk-red/adventure-engine/tests/forced_jackout_effects.test.mjs /tmp/cpred-built-net/tests/
+          node --test /tmp/cpred-built-net/tests/forced_jackout_effects.test.mjs | tee net-jackout-packaged.log
           node --test cyberpunk-red/r584/tests/host_bridge_version.test.mjs | tee host-bridge-version.log
           CPRED_TEST_PACKAGED_BRIDGE="$PWD/build-source/android/app/src/main/assets/web/core_bridge/barbara_host_bridge.js" node --test cyberpunk-red/r584/tests/host_bridge_version.test.mjs | tee host-bridge-packaged.log
       - name: Retain persistence and failure recovery regressions
@@ -121,8 +131,27 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest --stacktrace 2>&1 | tee ../../android-build.log
-          grep -q 'BUILD SUCCESSFUL' ../../android-build.log
+          # Retry only transient repository/plugin resolution failures. Never
+          # hide Kotlin, Java, instrumentation or application compilation failures.
+          : > ../../android-build.log
+          built=false
+          for attempt in 1 2 3; do
+            flags=()
+            if [ "$attempt" -gt 1 ]; then flags+=(--refresh-dependencies); fi
+            attempt_log="../../android-build-attempt-$attempt.log"
+            if ./gradlew --no-daemon "${flags[@]}" assembleDebug assembleDebugAndroidTest --stacktrace 2>&1 | tee "$attempt_log"; then
+              cat "$attempt_log" >> ../../android-build.log
+              grep -q 'BUILD SUCCESSFUL' "$attempt_log"
+              built=true
+              break
+            fi
+            cat "$attempt_log" >> ../../android-build.log
+            if ! grep -Eq "Plugin .* was not found|Could not resolve plugin artifact|Could not resolve all files|Could not GET.*(429|502|503|504)" "$attempt_log"; then
+              exit 1
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep "$((attempt * 20))"; fi
+          done
+          test "$built" = true
       - name: Verify debug APK integrity (NOT an upgrade release)
         run: |
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
@@ -160,7 +189,7 @@ jobs:
           mkdir -p deliverables
           cp build-source/android/app/build/outputs/apk/debug/app-debug.apk deliverables/BRASEIRO_CYBERPUNK_RED_CAMPAIGN_DEBUG_NAO_ATUALIZA.apk
           cp source-commit.txt assembled-source-sha256.txt apksigner.log deliverables/
-          cp navigation.log android-build.log characters.log narrative.log contracts.log choices.log media.log instrumentation.log opening.log opening-ui.log settings-ui.log state-budget.log start-failure.log failure-status.log grounding-ui.log rules-regression.log host-bridge-version.log host-bridge-packaged.log deliverables/
+          cp navigation.log android-build.log characters.log narrative.log contracts.log choices.log media.log instrumentation.log opening.log opening-ui.log settings-ui.log state-budget.log start-failure.log failure-status.log grounding-ui.log rules-regression.log host-bridge-version.log host-bridge-packaged.log net-jackout-packaged.log deliverables/
           cp -r evidence deliverables/
           (cd deliverables && sha256sum *.apk > SHA256SUMS.txt)
       - name: Retain candidate and evidence

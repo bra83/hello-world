@@ -174,7 +174,7 @@ export function resolveAttackProgram({state,character=null,interfaceRank=0,progr
  if(programId==='banhammer'||programId==='sword'){
    const black=targetKind==='blackIce',dice=programId==='banhammer'?(black?2:3):(black?3:2),damage=nd6(dice,rng),before=Math.max(0,Number(target?.rez||0)),after=Math.max(0,before-damage.total);if(target)target.rez=after;Object.assign(out,{damageRoll:damage,rezDamage:damage.total,targetRezBefore:before,targetRezAfter:after,derezzed:after<=0});return out;
  }
- if(programId==='deckkrash'){if(targetState)out.unsafeJackOut=unsafeJackOut(targetState);else out.unsafeJackOut={ok:true,unsafe:true};return out}
+ if(programId==='deckkrash'){if(targetState&&targetCharacter)out.unsafeJackOut=resolveUnsafeJackOut({state:targetState,character:targetCharacter,rng});else out.unsafeJackOut={ok:false,reason:'runner-context-required',effectsApplied:false};return out}
  if(programId==='hellbolt'){const damage=nd6(2,rng),brain=targetBrainDamage({character:targetCharacter,state:targetState,damage:damage.total,source:programId});Object.assign(out,{damageRoll:damage,...brain});if(targetCharacter){const status=targetNetStatus(targetCharacter);status.burning=true;status.netFireDamage=2}out.burning=true;return out}
  if(programId==='nervescrub'){const r=nd6(1,rng);if(targetCharacter)targetNetStatus(targetCharacter).temporary.push({kind:'net-stat-penalty',stats:['INT','REF','DEX'],amount:r.total,minimum:1,expiresAtSecond:nowSeconds(targetCharacter)+3600,source:programId});out.penalty=r.total;return out}
  if(programId==='poison_flatline'){const installed=targetDeck?.programs||[];const candidates=installed.filter(id=>NET_PROGRAMS[id]);const i=randomIndex(candidates.length,rng);if(i>=0){const destroyed=candidates[i];targetDeck.programs=installed.filter(id=>id!==destroyed);targetDeck.rezzedPrograms=(targetDeck.rezzedPrograms||[]).filter(id=>id!==destroyed);delete targetDeck.programRez[destroyed];out.destroyedProgram=destroyed}return out}
@@ -213,17 +213,59 @@ export function unsafeJackOut(state){
 }
 
 
+// Full forced-disconnect resolution. The legacy state-only helper above remains
+// available to callers that explicitly manage character effects themselves.
+// Resolve every encountered, still-rezzed enemy ICE instance BEFORE resetting
+// the NET. A successfully Slid ICE still counts if it was encountered.
+export function resolveUnsafeJackOut({state,character,rng=Math.random}={}){
+ if(!state||!character)return{ok:false,reason:'runner-context-required'};
+ if(state.jackedIn===false)return{ok:false,reason:'already-disconnected',effectsApplied:false};
+ const encounters=[],floorIds=new Set(),floorKinds=new Set(),legacySeen=new Set();
+ for(const [floorIndex,f] of (state.floors||[]).entries()){
+   if(f.type!=='blackIce')continue;
+   for(const [index,ice] of (Array.isArray(f.iceInstances)&&f.iceInstances.length?f.iceInstances:[f]).entries()){
+     if(!ice||ice.derezzed||(ice.rez!=null&&Number(ice.rez)<=0))continue;
+     if(!(ice.encountered||ice.active||ice.slid))continue;
+     const iceId=ice.iceId||ice.id;
+     encounters.push({instanceKey:'floor:'+floorIndex+':'+index,iceId});
+     if(ice.id)floorIds.add(String(ice.id));
+     floorKinds.add(iceId);
+   }
+ }
+ // Migration support: older saves keep a summary list rather than floor state.
+ // The floor instances are authoritative when present; don't double-count a mirror.
+ for(const [index,row] of (state.activeBlackIce||[]).entries()){
+   const ice=typeof row==='string'?{iceId:row}:row;
+   if(!ice||ice.derezzed||(ice.rez!=null&&Number(ice.rez)<=0)||ice.stealthBypassed&&!ice.encountered)continue;
+   const iceId=ice.iceId||ice.id;
+   if(ice.id&&floorIds.has(String(ice.id))||!ice.id&&floorKinds.has(iceId))continue;
+   const key=ice.id?'legacy:'+ice.id:'legacy-summary:'+iceId;
+   if(legacySeen.has(key))continue;
+   legacySeen.add(key);
+   encounters.push({instanceKey:ice.id?key:key+':'+index,iceId});
+ }
+ if(encounters.some(x=>!BLACK_ICE[x.iceId]))return{ok:false,reason:'unknown-encountered-black-ice',effectsApplied:false};
+ const beforeHp=runnerHp(character),effects=[];
+ for(const entry of encounters){
+   const effect=applyBlackIceEffect({character,state,iceId:entry.iceId,rng,disconnectInProgress:true});
+   effects.push({instanceKey:entry.instanceKey,...effect});
+ }
+ const afterHp=runnerHp(character);
+ resetAfterJackOut(state);
+ return{ok:true,unsafe:true,safe:false,effectsApplied:true,blackIceEffects:encounters.map(x=>x.iceId),count:encounters.length,effects,beforeHp,afterHp,brainDamage:beforeHp-afterHp};
+}
+
 function nd6(count,rng=Math.random){const rolls=Array.from({length:count},()=>d(6,rng));return{rolls,total:rolls.reduce((a,b)=>a+b,0)}}
 function runnerHp(character){return Number(character?.combatState?.player?.hp??character?.derived?.hp??character?.derived?.maxHp??0)}
 function setRunnerHp(character,value){const hp=Number(value);character.combatState=character.combatState||{};if(character.combatState.player)character.combatState.player.hp=hp;character.derived=character.derived||{};character.derived.hp=hp;character.hp=hp;return hp}
 function nowSeconds(character){return Math.max(0,Number(character?.campaignState?.worldClock?.elapsedSeconds||0))}
 function netStatus(character){character.campaignState=character.campaignState||{};character.campaignState.netStatus=character.campaignState.netStatus||{temporary:[],burning:false};return character.campaignState.netStatus}
 function randomIndex(length,rng){return length>0?Math.min(length-1,Math.floor(rng()*length)):-1}
-export function applyBlackIceEffect({character,state,iceId,rng=Math.random,safeUnsafeJackOut=false}={}){
+export function applyBlackIceEffect({character,state,iceId,rng=Math.random,safeUnsafeJackOut=false,disconnectInProgress=false}={}){
  const ice=BLACK_ICE[iceId];if(!ice||!character||!state)return{ok:false,reason:'invalid-black-ice-effect'};const status=netStatus(character),beforeHp=runnerHp(character),out={ok:true,iceId,effect:ice.effect,beforeHp,brainDamage:0};
  const brain=(count)=>{const roll=nd6(count,rng);out.damageRoll=roll;Object.assign(out,targetBrainDamage({character,state,damage:roll.total,source:iceId}))};
  if(ice.effect==='destroy_random_program'){const deck=state.cyberdeck||{},installed=deck.programs||[];const i=randomIndex(installed.length,rng);if(i>=0){out.destroyedProgram=installed[i];installed.splice(i,1);if(!installed.includes(out.destroyedProgram)){deck.rezzedPrograms=(deck.rezzedPrograms||[]).filter(id=>id!==out.destroyedProgram);if(deck.programRez)delete deck.programRez[out.destroyedProgram]}} }
- else if(ice.effect==='brain_3d6_unsafe_jackout'){brain(3);if(safeUnsafeJackOut){out.safeJackOutInstead=true;out.jackOut=safeJackOut(state,{source:'sixgun'})}else{out.unsafeJackOut=true;out.jackOut=unsafeJackOut(state)}}
+ else if(ice.effect==='brain_3d6_unsafe_jackout'){brain(3);if(disconnectInProgress){out.disconnectAlreadyInProgress=true}else if(safeUnsafeJackOut){out.safeJackOutInstead=true;out.jackOut=safeJackOut(state,{source:'sixgun'})}else{out.unsafeJackOut=true;out.jackOut=resolveUnsafeJackOut({state,character,rng});out.afterHp=runnerHp(character)}}
  else if(ice.effect==='brain_2d6_fire'){brain(2);status.burning=true;out.burning=true}
  else if(ice.effect==='brain_3d6_lock'){brain(3);state.safeJackOutLockedUntilTurn=(state.turn||1)+1;state.depthLockedUntilTurn=(state.turn||1)+1}
  else if(ice.effect==='int_ref_dex_minus_1d6'){const r=nd6(1,rng);status.temporary.push({kind:'net-stat-penalty',stats:['INT','REF','DEX'],amount:r.total,minimum:1,expiresAtSecond:nowSeconds(character)+3600,source:iceId});out.penalty=r.total}
