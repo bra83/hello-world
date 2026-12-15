@@ -255,6 +255,48 @@ def apply(root):
         test_dst.write_bytes(test_src.read_bytes())
         print('Updated MediaDiceSpeechTest.kt with 3-cycle persistence tests')
 
+    # 7. Patch packaged web/app/app.js syncHomeMeta observer (matches mobile-r573 fix)
+    app_js = app / 'app.js'
+    if app_js.exists():
+        s = app_js.read_text(encoding='utf-8')
+        old_observer = (
+            "// Observe only the two source labels; never observe the destination we write.\n"
+            "for(const id of ['tableLocation','tableScene']){const el=document.getElementById(id);if(el)new MutationObserver(syncHomeMeta).observe(el,{subtree:true,childList:true,characterData:true});}"
+        )
+        new_observer = (
+            "// Observe the stable scene container, including replacement of either source label.\n"
+            "// Ignore all unrelated changes and never react to writes to the destination.\n"
+            "const sceneLabelSelector='#tableLocation,#tableScene';\n"
+            "const isSceneLabel=node=>node?.nodeType===1&&(node.matches(sceneLabelSelector)||node.querySelector(sceneLabelSelector));\n"
+            "const sceneRoot=$('#tab-table');\n"
+            "if(sceneRoot)new MutationObserver(records=>{\n"
+            " if(records.some(record=>{\n"
+            "  const target=record.target.nodeType===1?record.target:record.target.parentElement;\n"
+            "  return target?.closest(sceneLabelSelector)||[...record.addedNodes,...record.removedNodes].some(isSceneLabel);\n"
+            " }))syncHomeMeta();\n"
+            "}).observe(sceneRoot,{subtree:true,childList:true,characterData:true});"
+        )
+        if old_observer in s:
+            app_js.write_text(s.replace(old_observer, new_observer, 1), encoding='utf-8')
+            print('Patched web/app/app.js scene resume metadata observer')
+        elif 'const sceneLabelSelector=' not in s:
+            raise RuntimeError('Expected syncHomeMeta observer pattern not found in web/app/app.js')
+
+    # 8. Patch packaged web/core_bridge/barbara_host_bridge.js to sync stateVersion
+    host_bridge = app.parent / 'core_bridge' / 'barbara_host_bridge.js'
+    if host_bridge.exists():
+        s = host_bridge.read_text(encoding='utf-8')
+        old_save = "if(this.host?.characters?.upsert) return this.host.characters.upsert(character.characterId, character, opts);"
+        new_save = "if(this.host?.characters?.upsert){const out=await this.host.characters.upsert(character.characterId, character, opts);if(out?.ok&&Number.isFinite(Number(out.stateVersion)))character.stateVersion=Number(out.stateVersion);return out;}"
+        old_mech = "if(this.host?.world?.commitMechanic)return this.host.world.commitMechanic({characterId:character.characterId,mechanic,action,evidence,character});"
+        new_mech = "if(this.host?.world?.commitMechanic){const out=await this.host.world.commitMechanic({characterId:character.characterId,mechanic,action,evidence,character});if(out?.ok&&Number.isFinite(Number(out.stateVersion)))character.stateVersion=Number(out.stateVersion);return out;}"
+        if old_save in s:
+            s = s.replace(old_save, new_save, 1)
+        if old_mech in s:
+            s = s.replace(old_mech, new_mech, 1)
+        host_bridge.write_text(s, encoding='utf-8')
+        print('Patched web/core_bridge/barbara_host_bridge.js stateVersion sync')
+
     print('Applied 4.1.83 Cyberpunk RED integrity hardening (unsigned source; owner-managed signing required).')
 
 if __name__ == '__main__':

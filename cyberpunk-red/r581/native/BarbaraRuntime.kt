@@ -40,6 +40,7 @@ class BarbaraRuntime(private val context: Context) {
         const val LEGACY_PACKAGE_SHA256 = "b9411d8c9b25d873796adc80b2618b22873a8b508811d7591e4ce43bc7d89594"
         const val UPDATER_PUBLIC_KEY_B64 = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxexhp8D20peB/tvefF+G2gg2Y2WYsbn1Ef9uLa87vAnZwk/tPEDrNDSksXq5QcKp7pCnL/lgtapidSnZE7mryFX7o5d2XSN1xdMkRjcJJt1h/ZLqIZxz8n+gGqhpa3z/COJWisgBQIXRvH3cHOUp8VNMsMd35vvl11WnGcp/5lhcXXJUCZbv7x53jwZlLPHTTZ9Fr+32IAB8vtpvct9j+Pvp23stlB/61o+5ZcKLH61zsaTdMvdYVhmbhGQ1jIgJ5odDlzwZIw96qjFhoWdZ30pO+9Z4Fri6e3mbKSgtHrZtcrHq9vv7oOT2wFrpNuvtmSKAtU/OxWe+yxJQH73b5QIDAQAB"
         const val DEFAULT_GITHUB_UPDATE_MANIFEST_URL = "https://github.com/bra83/hello-world/releases/download/cyberpunk-red-r572-ota-feed/cpred-r572-ota-manifest.json"
+        private val canonicalTurnLock = Any()
     }
 
     val gateway: BarbaraGateway
@@ -48,7 +49,6 @@ class BarbaraRuntime(private val context: Context) {
     private val secretStore = SecureSecretStore(context)
     private val ttsService = GeminiTtsService(context, secretStore)
     private val androidTtsService = AndroidTtsService(context)
-    private val canonicalTurnLock = Any()
     private var coreStatus: JSONObject = JSONObject().put("ok", false).put("state", "not_started")
 
     /**
@@ -2095,7 +2095,7 @@ class BarbaraRuntime(private val context: Context) {
 
         val existingRaw = storedCharacter(characterId)
         val existingObj = existingRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
-        val expectedStateVersion = character.optLong("_expectedStateVersion", -1L)
+        val expectedStateVersion = character.optLong("_expectedStateVersion", character.optLong("stateVersion", -1L))
         if (expectedStateVersion >= 0L && existingObj != null) {
             val currentVersion = existingObj.optLong("stateVersion", 0L)
             if (currentVersion > 0L && currentVersion != expectedStateVersion) {
@@ -2124,6 +2124,14 @@ class BarbaraRuntime(private val context: Context) {
         }
         character.remove("_expectedStateVersion")
         character.remove("_expectedJacketRevision")
+
+        if (existingObj != null && existingObj.optLong("stateVersion", 0L) > 0L && !CpredCampaignLedger.sameProgression(existingObj, character)) {
+            return JSONObject()
+                .put("ok", false)
+                .put("resolved", false)
+                .put("blocked", true)
+                .put("reason", "UNAUTHORIZED_PROGRESSION_CHANGE")
+        }
 
         val priorVersion = existingObj?.optLong("stateVersion", 0L) ?: 0L
         val nextVersion = maxOf(priorVersion + 1L, character.optLong("stateVersion", 1L))
@@ -2155,16 +2163,13 @@ class BarbaraRuntime(private val context: Context) {
                 effects = effects,
             )))
 
-        runBlocking(Dispatchers.IO) {
-            characters.upsert(CyberpunkCharacterEntity(characterId, character.toString(), System.currentTimeMillis()))
-        }
-        prefs.edit().putString("activeCharacterId", characterId).apply()
         val result = committed.optJSONObject("result") ?: JSONObject()
         val finalStateVersion = result.optLong("state_version", nextVersion).let { if (it > 0L) maxOf(it, nextVersion) else nextVersion }
         character.put("stateVersion", finalStateVersion)
         runBlocking(Dispatchers.IO) {
             characters.upsert(CyberpunkCharacterEntity(characterId, character.toString(), System.currentTimeMillis()))
         }
+        prefs.edit().putString("activeCharacterId", characterId).commit()
         return JSONObject()
             .put("ok", true)
             .put("resolved", true)
@@ -3185,6 +3190,7 @@ class BarbaraRuntime(private val context: Context) {
             .put("crewSize", crewSize).put("itemIds", JSONArray(items.toString()))
             .put("currency", "EUR").put("amount", amount).put("amountEb", amount)
             .put("adventure", "CEMK_THE_JACKET").put("balanceAfterEb", next)
+            .put("stateVersion", c.optLong("stateVersion"))
             .put("committedAtEpochMs", System.currentTimeMillis())
         receipts.put(key, receipt)
         // Atomic Room upsert: credit and receipt are persisted in the SAME character JSON.
@@ -3631,6 +3637,7 @@ class BarbaraRuntime(private val context: Context) {
                     .put("actionsRemaining", newRemaining).put("roll", d10.total).put("total", total)
                     .put("dv", dv).put("passed", passed).put("persisted", true)
                     .put("outcome", if (passed) "SUCCESS" else "FAILURE")
+                receipt.put("stateVersion", c.optLong("stateVersion",0L)+1L)
                 ledger.put(key, receipt)
                 persistAdventureMutation()
                 return receipt

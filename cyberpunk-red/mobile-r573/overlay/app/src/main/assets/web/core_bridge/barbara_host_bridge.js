@@ -14,7 +14,11 @@ export class BarbaraHostBridge {
   }
   get isRealCore(){ return this.mode === 'barbara-core'; }
   async saveCharacter(character, opts = {}){
-    if(this.host?.characters?.upsert) return this.host.characters.upsert(character.characterId, character, opts);
+    if(this.host?.characters?.upsert){
+      const out = await this.host.characters.upsert(character.characterId, character, opts);
+      if(out?.ok && Number.isFinite(Number(out.stateVersion))) character.stateVersion = Number(out.stateVersion);
+      return out;
+    }
     const nextVersion = Number(character.stateVersion || 0) + 1;
     character.stateVersion = nextVersion;
     localStorage.setItem(`barbara.demo.character.${character.characterId}`, JSON.stringify(character));
@@ -94,7 +98,11 @@ export class BarbaraHostBridge {
     return {ok:true,mode:this.mode,result:{phase:'COMPLETED',narration:'[DEMO] O manual completo só é consultado no host Android com RAG.'}};
   }
   async commitMechanic(action,character,evidence={},mechanic='combat'){
-    if(this.host?.world?.commitMechanic)return this.host.world.commitMechanic({characterId:character.characterId,mechanic,action,evidence,character});
+    if(this.host?.world?.commitMechanic){
+      const out = await this.host.world.commitMechanic({characterId:character.characterId,mechanic,action,evidence,character});
+      if(out?.ok && Number.isFinite(Number(out.stateVersion))) character.stateVersion = Number(out.stateVersion);
+      return out;
+    }
     return this.saveCharacter(character);
   }
   async walletGetTransaction(payload){
