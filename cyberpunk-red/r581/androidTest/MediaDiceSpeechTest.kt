@@ -34,8 +34,14 @@ class MediaDiceSpeechTest {
  }
  private fun waitFor(s:ActivityScenario<MainActivity>,code:String,seconds:Int=50){val end=System.nanoTime()+seconds*1000000000L;while(System.nanoTime()<end){if(eval(s,code)=="true")return;Thread.sleep(250)};throw AssertionError("DOM condition failed: $code; "+eval(s,"document.querySelector('#toast')?.textContent"))}
  private fun nativeDiceVisible():Boolean {
-  fun matches(n:android.view.accessibility.AccessibilityNodeInfo?):Boolean {if(n==null)return false;if(n.text?.toString()=="DADOS 3D — CYBERPUNK RED")return true;for(i in 0 until n.childCount)if(matches(n.getChild(i)))return true;return false}
-  return matches(ins.uiAutomation.rootInActiveWindow)
+  fun matches(n:android.view.accessibility.AccessibilityNodeInfo?):Boolean {
+   if(n==null)return false
+   if(n.isVisibleToUser && n.packageName?.toString()==ctx.packageName && n.text?.toString()=="DADOS 3D — CYBERPUNK RED")return true
+   for(i in 0 until n.childCount)if(matches(n.getChild(i)))return true
+   return false
+  }
+  val automation=ins.uiAutomation
+  return matches(automation.rootInActiveWindow)||automation.windows.any{matches(it.root)}
  }
  private fun shot(name:String){val bmp=ins.uiAutomation.takeScreenshot();File(ctx.filesDir,name).outputStream().use{bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)};bmp.recycle()}
  @Test fun aImageAndGemini(){
@@ -64,9 +70,46 @@ class MediaDiceSpeechTest {
  @Test fun bPhysicalDice(){
   var scenario=ActivityScenario.launch(MainActivity::class.java);waitFor(scenario,"window.__cpredUiReady===true")
   try {
-  eval(scenario,"window.__physicalResult=null;window.addEventListener('barbara:dice3d-result',e=>window.__physicalResult=e.detail,{once:true});document.querySelector('#tableDiceBtn').click();document.querySelector('#diceFormula').value='2d10+3';document.querySelector('#diceRollBtn').click()")
-  val shown=System.nanoTime()+12_000_000_000L;while(System.nanoTime()<shown&&!nativeDiceVisible())Thread.sleep(100);assertTrue("Native physical table never became visible",nativeDiceVisible());Thread.sleep(300);shot("r580-dice-moving.png")
-  waitFor(scenario,"window.__physicalResult?.authority==='physical_top_face_verified_native'",35)
+  eval(scenario,"window.__physicalResult=null;window.addEventListener('barbara:dice3d-result',e=>window.__physicalResult=e.detail,{once:true});document.querySelector('#tableDiceBtn').click()")
+  waitFor(scenario,"!!document.querySelector('#diceFormula')?.getClientRects().length && !!document.querySelector('#diceRollBtn')?.getClientRects().length && !document.querySelector('#diceRollBtn').disabled")
+  val automation=ins.uiAutomation
+  val originalFlags=automation.serviceInfo.flags
+  automation.serviceInfo=automation.serviceInfo.apply{flags=originalFlags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS}
+  val captured=CountDownLatch(1)
+  val observerFailure=AtomicReference<Throwable?>(null)
+  val observed=java.util.concurrent.atomic.AtomicBoolean(false)
+  // Observe before the JS click: a WebView callback may be delayed by the
+  // native modal, and the result can arrive before that callback is delivered.
+  val observer=Thread({
+   try{
+    val deadline=System.nanoTime()+25_000_000_000L
+    while(!Thread.currentThread().isInterrupted && System.nanoTime()<deadline){
+     if(nativeDiceVisible()){
+      shot("r580-dice-moving.png")
+      observed.set(true)
+      break
+     }
+     Thread.sleep(100)
+    }
+   }catch(e:InterruptedException){Thread.currentThread().interrupt()}
+    catch(e:Throwable){observerFailure.set(e)}
+    finally{captured.countDown()}
+  },"cpred-dice-window-observer").apply{isDaemon=true;start()}
+  try{
+   eval(scenario,"document.querySelector('#diceFormula').value='2d10+3';document.querySelector('#diceRollBtn').click()")
+   captured.await(27,TimeUnit.SECONDS)
+   observerFailure.get()?.let{throw AssertionError("Native dice observer failed",it)}
+   if(!observed.get()){
+    shot("r580-dice-failure.png")
+    val details=eval(scenario,"JSON.stringify({physicalResult:window.__physicalResult,toast:document.querySelector('#toast')?.textContent})")
+    throw AssertionError("Native physical table never became visible; "+details)
+   }
+  }finally{
+   observer.interrupt()
+   observer.join(1500)
+   automation.serviceInfo=automation.serviceInfo.apply{flags=originalFlags}
+  }
+  waitFor(scenario,"window.__physicalResult?.authority==='physical_top_face_verified_native'",40)
   assertEquals("true",eval(scenario,"window.__physicalResult.physics==='braseiro-physical-dice-2' && window.__physicalResult.values.reduce((a,b)=>a+b,0)+3===window.__physicalResult.total"))
   shot("r580-dice-result.png")
   } finally {scenario.close()}

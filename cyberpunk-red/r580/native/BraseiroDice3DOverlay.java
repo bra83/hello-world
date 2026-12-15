@@ -122,6 +122,8 @@ public final class BraseiroDice3DOverlay {
         top.setPadding(dp(activity, 18), dp(activity, 18), dp(activity, 18), dp(activity, 11));
         top.setBackgroundColor(Color.argb(172, 5, 14, 12));
         TextView heading = text(activity, "DADOS 3D — CYBERPUNK RED", 18, Color.rgb(216, 183, 126), true);
+        heading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         String visibleReason = reason == null || reason.trim().isEmpty() ? "ROLAGEM CYBERPUNK RED" : reason.trim();
         TextView caption = text(activity, visibleReason + "  •  " + spec.formula + "  •  física real  •  face superior", 12, Color.rgb(216, 199, 168), false);
         top.addView(heading);
@@ -197,11 +199,18 @@ public final class BraseiroDice3DOverlay {
             @Override public void run() {
                 if (terminal.get() || settled.get() || !dialog.isShowing()) return;
                 long now = System.nanoTime();
-                double elapsed = Math.min(.055, (now - lastNs[0]) / 1e9);
+                // On a slow renderer, recover bounded fixed steps instead of
+                // slowing the physical clock to 55 ms for every delayed frame.
+                // Limit CPU per frame to keep input and rendering responsive.
+                double elapsed = (now - lastNs[0]) / 1e9;
                 lastNs[0] = now;
-                accumulator[0] += elapsed;
+                accumulator[0] = DiceFramePolicy.accumulate(accumulator[0], elapsed);
                 int sub = 0;
-                while (accumulator[0] >= PhysicalDiceEngine.FIXED_DT && sub < 8 && !session.isComplete()) {
+                final long stepDeadline = System.nanoTime() + 10_000_000L;
+                while (accumulator[0] >= PhysicalDiceEngine.FIXED_DT
+                        && sub < DiceFramePolicy.MAX_STEPS_PER_FRAME
+                        && (sub == 0 || System.nanoTime() < stepDeadline)
+                        && !session.isComplete()) {
                     session.step();
                     accumulator[0] -= PhysicalDiceEngine.FIXED_DT;
                     sub++;

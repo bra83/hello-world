@@ -70,6 +70,8 @@ jobs:
           mkdir -p /tmp/cpred-contracts
           javac -cp /tmp/json.jar -d /tmp/cpred-contracts cyberpunk-red/r580/native/PhysicalDiceEngine.java cyberpunk-red/r580/native/DiceRollSpec.java cyberpunk-red/r580/native/GeminiSpeechWire.java cyberpunk-red/r580/native/NativeNarrationPlan.java cyberpunk-red/r580/native/BraseiroAndroidTtsPolicy.java cyberpunk-red/r580/tests/ContractTest.java
           java -cp /tmp/json.jar:/tmp/cpred-contracts ContractTest | tee contracts.log
+          javac -cp /tmp/cpred-contracts -d /tmp/cpred-contracts cyberpunk-red/r580/native/DiceFramePolicy.java cyberpunk-red/r580/tests/DiceFramePolicyTest.java
+          java -cp /tmp/cpred-contracts DiceFramePolicyTest | tee dice-frame-policy.log
       - name: Full adventure and rules regression
         run: |
           node --test cyberpunk-red/adventure-engine/tests/*.test.mjs | tee rules-regression.log
@@ -179,7 +181,7 @@ jobs:
             adb shell am instrument -w -e class com.braseiro.cyberpunkred.MediaDiceSpeechTest com.braseiro.cyberpunkred.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.log
             adb logcat -d > evidence/android/instrumentation-logcat.txt
             adb exec-out screencap -p > evidence/android/instrumentation-final.png
-            for name in r580-scene-imported r580-dice-moving r580-dice-result r580-gemini-failure; do adb exec-out run-as com.braseiro.cyberpunkred cat files/$name.png > evidence/android/$name.png 2>/dev/null || true; done
+            for name in r580-scene-imported r580-dice-moving r580-dice-result r580-dice-failure r580-gemini-failure; do adb exec-out run-as com.braseiro.cyberpunkred cat files/$name.png > evidence/android/$name.png 2>/dev/null || true; done
             adb exec-out run-as com.braseiro.cyberpunkred cat files/native-three-session-proof.txt > evidence/android/native-three-session-proof.txt
             python -c "from pathlib import Path; s=Path('instrumentation.log').read_text(); p=Path('evidence/android/native-three-session-proof.txt').read_text(); assert 'OK (7 tests)' in s and 'FAILURES' not in s and p.strip() == 'NATIVE_THREE_SESSION_CAMPAIGN_PASS: real host operations, same Room row, 3 runtime instances', (s,p)"
             python cyberpunk-red/r579/tests/android_flow.py build-source/android/app/build/outputs/apk/debug/app-debug.apk evidence/android
@@ -189,7 +191,7 @@ jobs:
           mkdir -p deliverables
           cp build-source/android/app/build/outputs/apk/debug/app-debug.apk deliverables/BRASEIRO_CYBERPUNK_RED_CAMPAIGN_DEBUG_NAO_ATUALIZA.apk
           cp source-commit.txt assembled-source-sha256.txt apksigner.log deliverables/
-          cp navigation.log android-build.log characters.log narrative.log contracts.log choices.log media.log instrumentation.log opening.log opening-ui.log settings-ui.log state-budget.log start-failure.log failure-status.log grounding-ui.log rules-regression.log host-bridge-version.log host-bridge-packaged.log net-jackout-packaged.log deliverables/
+          cp navigation.log android-build.log characters.log narrative.log contracts.log choices.log media.log instrumentation.log opening.log opening-ui.log settings-ui.log state-budget.log start-failure.log failure-status.log grounding-ui.log rules-regression.log host-bridge-version.log host-bridge-packaged.log net-jackout-packaged.log dice-frame-policy.log deliverables/
           cp -r evidence deliverables/
           (cd deliverables && sha256sum *.apk > SHA256SUMS.txt)
       - name: Retain candidate and evidence

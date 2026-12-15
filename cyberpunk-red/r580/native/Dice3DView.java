@@ -34,12 +34,12 @@ public final class Dice3DView extends View {
     private final HashMap<String,Bitmap> bitmapCache=new HashMap<String,Bitmap>();
     private final ArrayList<Particle> particles=new ArrayList<Particle>();
     private final Random visualRandom=new Random(918273L);
-    private int quality=2; private String qualityMode="auto"; private long lastFrameNs=0; private double frameEmaMs=16; private int frameCount=0;
+    private final DiceFramePolicy framePolicy=new DiceFramePolicy(); private int quality=2; private long lastFrameNs=0;
     private final PhysicalDiceEngine.Vec3 camera=new PhysicalDiceEngine.Vec3(0,-8.8,6.4),target=new PhysicalDiceEngine.Vec3(0,0,.75),worldUp=new PhysicalDiceEngine.Vec3(0,0,1);
     private PhysicalDiceEngine.Vec3 camForward,camRight,camUp;
     private double focal=700,visualCenterX=0,visualCenterY=0,visualZoom=1;
 
-    public Dice3DView(Context c){super(c);setLayerType(View.LAYER_TYPE_HARDWARE,null);setBackgroundColor(Color.TRANSPARENT);fill.setStyle(Paint.Style.FILL);edge.setStyle(Paint.Style.STROKE);text.setTextAlign(Paint.Align.CENTER);shadow.setStyle(Paint.Style.FILL);rebuildCamera();}
+    public Dice3DView(Context c){super(c);setLayerType(View.LAYER_TYPE_NONE,null);setBackgroundColor(Color.TRANSPARENT);fill.setStyle(Paint.Style.FILL);edge.setStyle(Paint.Style.STROKE);text.setTextAlign(Paint.Align.CENTER);shadow.setStyle(Paint.Style.FILL);rebuildCamera();}
     public void setSession(PhysicalDiceEngine.Session s){session=s;invalidate();}
     public PhysicalDiceEngine.Session getSession(){return session;}
     public void setAppearance(int bodyId,DiceAppearance d){appearances.put(bodyId,d==null?DiceAppearance.defaults():d);invalidate();}
@@ -48,7 +48,7 @@ public final class Dice3DView extends View {
     private void rebuildCamera(){camForward=target.sub(camera).normalized();camRight=camForward.cross(worldUp).normalized();camUp=camRight.cross(camForward).normalized();}
 
     @Override protected void onSizeChanged(int w,int h,int ow,int oh){focal=Math.max(430,Math.min(w,h)*1.18);}
-    @Override protected void onDraw(Canvas c){super.onDraw(c);long now=System.nanoTime();if(lastFrameNs>0){double ms=(now-lastFrameNs)/1e6;frameEmaMs=frameEmaMs*.94+ms*.06;frameCount++;if("auto".equalsIgnoreCase(qualityMode)&&frameCount%45==0){if(frameEmaMs>25&&quality>0)quality--;else if(frameEmaMs<14.5&&quality<2)quality++;}}lastFrameNs=now;
+    @Override protected void onDraw(Canvas c){super.onDraw(c);long now=System.nanoTime();if(lastFrameNs>0){quality=framePolicy.observeFrame((now-lastFrameNs)/1e6);}lastFrameNs=now;
         if(session!=null)updateVisualFraming();drawFloor(c);if(session!=null){for(PhysicalDiceEngine.DieBody d:session.bodies)drawShadow(c,d);ArrayList<FaceDraw> faces=new ArrayList<FaceDraw>();for(PhysicalDiceEngine.DieBody d:session.bodies)collectFaces(d,faces);Collections.sort(faces,new Comparator<FaceDraw>(){public int compare(FaceDraw a,FaceDraw b){return Double.compare(b.depth,a.depth);}});for(FaceDraw f:faces)drawFace(c,f);}drawParticles(c);}
 
     private void drawFloor(Canvas c){Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(Color.argb(24,10,9,8));c.drawRect(0,0,getWidth(),getHeight(),p);if(quality==0||session==null)return;double hw=Math.max(3.7,session.halfWidth),hd=Math.max(2.6,session.halfDepth);Path plane=new Path();PointF a=project(new PhysicalDiceEngine.Vec3(-hw,-hd,0)),b=project(new PhysicalDiceEngine.Vec3(hw,-hd,0)),d=project(new PhysicalDiceEngine.Vec3(hw,hd,0)),e=project(new PhysicalDiceEngine.Vec3(-hw,hd,0));if(a==null||b==null||d==null||e==null)return;plane.moveTo(a.x,a.y);plane.lineTo(b.x,b.y);plane.lineTo(d.x,d.y);plane.lineTo(e.x,e.y);plane.close();RectF bounds=new RectF();plane.computeBounds(bounds,true);p.setShader(new LinearGradient(bounds.left,bounds.top,bounds.left,bounds.bottom,Color.argb(165,36,31,27),Color.argb(178,22,20,18),Shader.TileMode.CLAMP));c.drawPath(plane,p);p.setShader(null);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(Math.max(1,getResources().getDisplayMetrics().density*.65f));p.setColor(Color.argb(60,190,156,96));c.drawPath(plane,p);if(quality>=2){p.setStrokeWidth(Math.max(.7f,getResources().getDisplayMetrics().density*.48f));p.setColor(Color.argb(38,220,190,120));int xLines=Math.max(6,(int)Math.ceil(hw*2));for(int i=1;i<xLines;i++){double x=-hw+(2*hw*i/xLines);PointF p1=project(new PhysicalDiceEngine.Vec3(x,-hd+.08,.005)),p2=project(new PhysicalDiceEngine.Vec3(x,hd-.08,.005));if(p1!=null&&p2!=null)c.drawLine(p1.x,p1.y,p2.x,p2.y,p);}int yLines=Math.max(5,(int)Math.ceil(hd*2));for(int i=1;i<yLines;i++){double y=-hd+(2*hd*i/yLines);PointF p1=project(new PhysicalDiceEngine.Vec3(-hw+.08,y,.005)),p2=project(new PhysicalDiceEngine.Vec3(hw-.08,y,.005));if(p1!=null&&p2!=null)c.drawLine(p1.x,p1.y,p2.x,p2.y,p);}}}

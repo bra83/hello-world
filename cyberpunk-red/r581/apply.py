@@ -298,6 +298,25 @@ def apply(root):
         host_bridge.write_text(s, encoding='utf-8')
         print('Patched web/core_bridge/barbara_host_bridge.js stateVersion sync')
 
+    # 9. Patch only the physical renderer/scheduler anchors on the pinned source.
+    dice_dir = java / 'dice'
+    dice_policy = here.parent / 'r580/native/DiceFramePolicy.java'
+    (dice_dir / dice_policy.name).write_bytes(dice_policy.read_bytes())
+    dice_patches = [
+        ("Dice3DView.java", "private int quality=2; private String qualityMode=\"auto\"; private long lastFrameNs=0; private double frameEmaMs=16; private int frameCount=0;", "private final DiceFramePolicy framePolicy=new DiceFramePolicy(); private int quality=2; private long lastFrameNs=0;"),
+        ("Dice3DView.java", "setLayerType(View.LAYER_TYPE_HARDWARE,null);", "setLayerType(View.LAYER_TYPE_NONE,null);"),
+        ("Dice3DView.java", "if(lastFrameNs>0){double ms=(now-lastFrameNs)/1e6;frameEmaMs=frameEmaMs*.94+ms*.06;frameCount++;if(\"auto\".equalsIgnoreCase(qualityMode)&&frameCount%45==0){if(frameEmaMs>25&&quality>0)quality--;else if(frameEmaMs<14.5&&quality<2)quality++;}}lastFrameNs=now;", "if(lastFrameNs>0){quality=framePolicy.observeFrame((now-lastFrameNs)/1e6);}lastFrameNs=now;"),
+        ("BraseiroDice3DOverlay.java", "TextView heading = text(activity, \"DADOS 3D — CYBERPUNK RED\", 18, Color.rgb(216, 183, 126), true);", "TextView heading = text(activity, \"DADOS 3D — CYBERPUNK RED\", 18, Color.rgb(216, 183, 126), true);\n        heading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);\n        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);"),
+        ("BraseiroDice3DOverlay.java", "                double elapsed = Math.min(.055, (now - lastNs[0]) / 1e9);\n                lastNs[0] = now;\n                accumulator[0] += elapsed;\n                int sub = 0;\n                while (accumulator[0] >= PhysicalDiceEngine.FIXED_DT && sub < 8 && !session.isComplete()) {", "                // On a slow renderer, recover bounded fixed steps instead of\n                // slowing the physical clock to 55 ms for every delayed frame.\n                // Limit CPU per frame to keep input and rendering responsive.\n                double elapsed = (now - lastNs[0]) / 1e9;\n                lastNs[0] = now;\n                accumulator[0] = DiceFramePolicy.accumulate(accumulator[0], elapsed);\n                int sub = 0;\n                final long stepDeadline = System.nanoTime() + 10_000_000L;\n                while (accumulator[0] >= PhysicalDiceEngine.FIXED_DT\n                        && sub < DiceFramePolicy.MAX_STEPS_PER_FRAME\n                        && (sub == 0 || System.nanoTime() < stepDeadline)\n                        && !session.isComplete()) {"),
+    ]
+    for name, old, new in dice_patches:
+        target = dice_dir / name
+        content = target.read_text(encoding='utf-8')
+        if content.count(old) != 1:
+            raise RuntimeError(f'Pinned physical dice anchor missing or ambiguous: {name}')
+        target.write_text(content.replace(old, new, 1), encoding='utf-8')
+    print('Patched adaptive physical dice renderer without changing PhysicsEngine')
+
     print('Applied 4.1.83 Cyberpunk RED integrity hardening (unsigned source; owner-managed signing required).')
 
 if __name__ == '__main__':
