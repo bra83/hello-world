@@ -2933,15 +2933,37 @@ class BarbaraRuntime(private val context: Context) {
 
     fun vttSnapshot(): JSONObject = gateway.platformVttSnapshot(activeWorldId(), PLAYER_ACTOR_ID, "gm")
 
-    fun bindToken(payload: JSONObject): JSONObject {
+    fun bindToken(payload: JSONObject): JSONObject = synchronized(canonicalTurnLock) {
         val characterId = payload.getString("entityId")
-        val raw = loadCharacter(characterId) ?: return JSONObject().put("ok", false).put("reason", "character_not_found")
+        // Read the durable row, not the scene projection for the active token.
+        val raw = storedCharacter(characterId) ?: return JSONObject().put("ok", false).put("reason", "character_not_found")
         val character = JSONObject(raw)
-        val assets = character.optJSONObject("assets") ?: JSONObject().also { character.put("assets", it) }
-        if (payload.has("portraitDataUrl")) assets.put("portraitDataUrl", payload.opt("portraitDataUrl"))
-        if (payload.has("tokenDataUrl")) assets.put("tokenDataUrl", payload.opt("tokenDataUrl"))
-        saveCharacter(characterId, character.toString())
-        return JSONObject().put("ok", true).put("mode", "barbara-vtt-binding").put("entityId", characterId)
+        val actualVersion = character.optLong("stateVersion", 0L)
+        val expectedVersion = payload.optLong("stateVersion", -1L)
+        if (expectedVersion >= 0L && actualVersion > 0L && expectedVersion != actualVersion) {
+            return JSONObject().put("ok", false).put("resolved", false).put("blocked", true)
+                .put("reason", "CAS_STATE_VERSION_CONFLICT")
+                .put("expectedStateVersion", expectedVersion).put("actualStateVersion", actualVersion)
+        }
+        val assets = character.optJSONObject("assets") ?: JSONObject()
+        var changed = false
+        for (field in listOf("portraitDataUrl", "tokenDataUrl")) {
+            if (payload.has(field) && (!assets.has(field) || assets.opt(field) != payload.opt(field))) {
+                assets.put(field, payload.opt(field))
+                changed = true
+            }
+        }
+        // Normal Save already persisted these exact assets. Do not advance the
+        // revision a second time for an identical binding.
+        if (!changed) {
+            return JSONObject().put("ok", true).put("resolved", true)
+                .put("mode", "barbara-vtt-binding").put("entityId", characterId)
+                .put("stateVersion", actualVersion).put("changed", false)
+        }
+        character.put("assets", assets)
+        val saved = saveCharacter(characterId, character.toString())
+        if (!saved.optBoolean("ok", false)) return saved
+        return saved.put("mode", "barbara-vtt-binding").put("entityId", characterId).put("changed", true)
     }
 
     fun snapshot(label: String): JSONObject {

@@ -290,7 +290,9 @@ def apply(root):
         new_save = "if(this.host?.characters?.upsert){const out=await this.host.characters.upsert(character.characterId, character, opts);if(out?.ok === true && out.replayed !== true && Number.isSafeInteger(out.stateVersion) && out.stateVersion > 0 && out.stateVersion >= (Number.isSafeInteger(character.stateVersion) ? character.stateVersion : 0))character.stateVersion=out.stateVersion;return out;}"
         old_mech = "if(this.host?.world?.commitMechanic)return this.host.world.commitMechanic({characterId:character.characterId,mechanic,action,evidence,character});"
         new_mech = "if(this.host?.world?.commitMechanic){const out=await this.host.world.commitMechanic({characterId:character.characterId,mechanic,action,evidence,character});if(out?.ok === true && out.replayed !== true && Number.isSafeInteger(out.stateVersion) && out.stateVersion > 0 && out.stateVersion >= (Number.isSafeInteger(character.stateVersion) ? character.stateVersion : 0))character.stateVersion=out.stateVersion;return out;}"
-        for old, new in ((old_save, new_save), (old_mech, new_mech)):
+        old_bind = "if(this.host?.vtt?.bindEntityToken) return this.host.vtt.bindEntityToken(payload);"
+        new_bind = "if(this.host?.vtt?.bindEntityToken){if(Number.isSafeInteger(character.stateVersion)&&character.stateVersion>0)payload.stateVersion=character.stateVersion;const out=await this.host.vtt.bindEntityToken(payload);if(out?.ok === true && out.replayed !== true && Number.isSafeInteger(out.stateVersion) && out.stateVersion > 0 && out.stateVersion >= (Number.isSafeInteger(character.stateVersion) ? character.stateVersion : 0))character.stateVersion=out.stateVersion;return out;}"
+        for old, new in ((old_save, new_save), (old_mech, new_mech), (old_bind, new_bind)):
             if s.count(old) == 1:
                 s = s.replace(old, new, 1)
             elif new not in s:
@@ -316,6 +318,20 @@ def apply(root):
             raise RuntimeError(f'Pinned physical dice anchor missing or ambiguous: {name}')
         target.write_text(content.replace(old, new, 1), encoding='utf-8')
     print('Patched adaptive physical dice renderer without changing PhysicsEngine')
+
+    # 10. Keep roster save/token consumer behind the same revision contract.
+    roster_patches = [
+        (" if(out?.stateVersion)c.stateVersion=out.stateVersion;", " // The bridge applies only valid non-replayed monotonic revisions."),
+        ("async function saveCore(){await withRosterTask(async()=>{syncIdentity();await persistCharacter(character);await bridge.bindToken(character);await refreshCharacterRoster();toast('Ficha salva')})}", "async function saveCore(){await withRosterTask(async()=>{syncIdentity();await persistCharacter(character);const binding=await bridge.bindToken(character);if(binding?.ok!==true)throw new Error(binding?.reason||binding?.error||'Ficha salva; não foi possível vincular o token');await refreshCharacterRoster();toast('Ficha salva')})}"),
+        ("async function withRosterTask(task){if(rosterBusy)return;rosterBusy=true;try{await bootCharacterReady;await task()}catch(e){toast(e.message);$('#characterManagerStatus').textContent=e.message}finally{rosterBusy=false}}", "async function withRosterTask(task){if(rosterBusy){toast('Aguarde a operação de ficha em andamento');return}rosterBusy=true;const controls=['#newCharacterBtn','#saveCharacterBtn','#characterSelect'].map($).filter(Boolean);for(const control of controls)control.disabled=true;try{await bootCharacterReady;await task()}catch(e){toast(e.message);$('#characterManagerStatus').textContent=e.message}finally{rosterBusy=false;for(const control of controls)control.disabled=false}}"),
+    ]
+    roster_text = app_js.read_text(encoding='utf-8')
+    for old, new in roster_patches:
+        if roster_text.count(old) != 1:
+            raise RuntimeError('Packaged roster anchor missing or ambiguous')
+        roster_text = roster_text.replace(old, new, 1)
+    app_js.write_text(roster_text, encoding='utf-8')
+    print('Patched token bind CAS and explicit roster operation feedback')
 
     print('Applied 4.1.83 Cyberpunk RED integrity hardening (unsigned source; owner-managed signing required).')
 

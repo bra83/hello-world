@@ -147,7 +147,7 @@ function applyAssets(){const p=character.assets.portraitDataUrl||'assets/charact
 function download(name,text,type='application/json'){const b=new Blob([text],{type}),u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
 async function persistCharacter(c){
  const out=await bridge.saveCharacter(c);if(out?.ok===false)throw new Error(out.error||out.reason||'Não foi possível salvar a ficha');
- if(out?.stateVersion)c.stateVersion=out.stateVersion;
+ // The bridge applies only valid non-replayed monotonic revisions.
  return out;
 }
 let rosterBusy=false;
@@ -163,7 +163,7 @@ async function refreshCharacterRoster(){
  $('#deleteCharacterBtn').disabled=draft;
  return rows;
 }
-async function withRosterTask(task){if(rosterBusy)return;rosterBusy=true;try{await bootCharacterReady;await task()}catch(e){toast(e.message);$('#characterManagerStatus').textContent=e.message}finally{rosterBusy=false}}
+async function withRosterTask(task){if(rosterBusy){toast('Aguarde a operação de ficha em andamento');return}rosterBusy=true;const controls=['#newCharacterBtn','#saveCharacterBtn','#characterSelect'].map($).filter(Boolean);for(const control of controls)control.disabled=true;try{await bootCharacterReady;await task()}catch(e){toast(e.message);$('#characterManagerStatus').textContent=e.message}finally{rosterBusy=false;for(const control of controls)control.disabled=false}}
 async function exportJson(){
  await bootCharacterReady;
  try{syncIdentity();const text=serializeCharacter(character),name=`${character.name.replace(/\W+/g,'_')}.cyberpunk-red.json`;
@@ -176,7 +176,7 @@ async function importJson(file){await withRosterTask(async()=>{
  if(existing.some(x=>x.characterId===c.characterId)){c.characterId=crypto.randomUUID();delete c.stateVersion;}
  await persistCharacter(c);character=c;importedAsset=!!c.assets?.portraitDataUrl;applyAssets();render();await refreshCharacterRoster();toast('Ficha importada e salva');
 })}
-async function saveCore(){await withRosterTask(async()=>{syncIdentity();await persistCharacter(character);await bridge.bindToken(character);await refreshCharacterRoster();toast('Ficha salva')})}
+async function saveCore(){await withRosterTask(async()=>{syncIdentity();await persistCharacter(character);const binding=await bridge.bindToken(character);if(binding?.ok!==true)throw new Error(binding?.reason||binding?.error||'Ficha salva; não foi possível vincular o token');await refreshCharacterRoster();toast('Ficha salva')})}
 async function loadCore(){await withRosterTask(async()=>{const c=await bridge.loadCharacter();if(!c)throw new Error('Nenhum personagem salvo');character=migrateCharacter(c);applyAssets();render();await refreshCharacterRoster();toast('Ficha carregada')})}
 function installCharacterManager(){
  bind('#characterSelect','change',e=>withRosterTask(async()=>{

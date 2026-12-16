@@ -45,7 +45,7 @@ def tap(label):
             wanted=label.upper()
             alternatives={'SALVAR':['SALVAR','SAVE']}.get(wanted,[wanted])
             bounds=list(map(int,re.findall(r'\d+',node.get('bounds',''))))
-            visible=len(bounds)==4 and bounds[2]>bounds[0] and bounds[3]>bounds[1] and bounds[1]<2100
+            visible=len(bounds)==4 and bounds[2]>bounds[0] and bounds[3]>bounds[1] and bounds[1]<2100 and node.get('enabled')!='false'
             return visible and any(re.search(r'(^|\W)'+re.escape(candidate)+r'($|\W)',name) is not None for candidate in alternatives)
         matches = [n for n in root.iter('node') if matches_label(n)]
         if matches:
@@ -66,6 +66,7 @@ def tap(label):
     print(adb('logcat','-d','-s','CPRED_WEBVIEW:*'), flush=True)
     raise AssertionError(f'Visible control not found: {label}')
 
+adb('shell','am','force-stop',package)  # close Room before resetting this isolated emulator fixture
 try:
     adb('shell', 'run-as', package, 'rm', '-f', 'databases/cyberpunk-red-adapter.sqlite3', 'databases/cyberpunk-red-adapter.sqlite3-wal', 'databases/cyberpunk-red-adapter.sqlite3-shm')
 except Exception:
@@ -104,26 +105,43 @@ for label, tab in [('FICHA','sheet'), ('MAPA','atlas'), ('COMBATE','combat'), ('
     (out/f'{tab}-{time.time_ns()}.png').write_bytes(adb('exec-out','screencap','-p',binary=True))
     adb('logcat','-c')
 # Native roster and file exchange, exercised through visible controls.
-def roster_count():
+def roster_rows():
     time.sleep(1)
     db_path=out/'native-character.sqlite3'
     for suffix in ['', '-wal', '-shm']:
-        try:(out/('native-character.sqlite3'+suffix)).write_bytes(adb('exec-out','run-as',package,'cat','databases/cyberpunk-red-adapter.sqlite3'+suffix,binary=True))
+        dest=out/('native-character.sqlite3'+suffix)
+        dest.unlink(missing_ok=True)
+        try:dest.write_bytes(adb('exec-out','run-as',package,'cat','databases/cyberpunk-red-adapter.sqlite3'+suffix,binary=True))
         except subprocess.CalledProcessError:pass
     with sqlite3.connect(db_path) as db:
-        return db.execute('SELECT COUNT(*) FROM cpred_characters').fetchone()[0]
+        return [(cid,json.loads(raw)) for cid,raw in db.execute('SELECT characterId,characterJson FROM cpred_characters')]
+
+def roster_count():
+    return len(roster_rows())
 
 def wait_count(expected):
-    for _ in range(20):
-        if roster_count()==expected:return
-    raise AssertionError(f'Native durable roster expected {expected}, got {roster_count()}')
+    rows=[]
+    for _ in range(30):
+        rows=roster_rows()
+        if len(rows)==expected:return rows
+    (out/'roster-failure.png').write_bytes(adb('exec-out','screencap','-p',binary=True))
+    (out/'roster-failure-logcat.txt').write_text(adb('logcat','-d'))
+    hierarchy()
+    raise AssertionError(f'Native durable roster expected {expected}, got {len(rows)}; rows: {[(cid,c.get("name"),c.get("stateVersion")) for cid,c in rows]}')
 
 tap('FICHA')
-tap('Salvar ficha');wait_count(1)
+tap('Salvar ficha');first=wait_count(1)
 tap('Novo personagem')
-# Creation screen has the identity controls that used to be hidden.
-time.sleep(1)
-assert 'Novo personagem' in adb('shell','uiautomator','dump','/sdcard/cpred-window.xml')+adb('shell','cat','/sdcard/cpred-window.xml')
+# Assert both identities in the durable database before navigating away.
+second=wait_count(2)
+assert {cid for cid,c in first}.issubset({cid for cid,c in second})
+assert any(c.get('name')=='Novo personagem' and cid!=first[0][0] for cid,c in second), 'New character did not receive a distinct durable identity'
+# Also wait for the actual creation form instead of matching the old sheet button.
+for _ in range(15):
+    root=hierarchy()
+    if any(n.get('class')=='android.widget.EditText' and n.get('text')=='Novo personagem' for n in root.iter('node')):break
+    time.sleep(.5)
+else:raise AssertionError('New character creation form did not open')
 tap('FICHA');wait_count(2)
 tap('Exportar ficha .json');time.sleep(2)
 (out/'export-dialog.png').write_bytes(adb('exec-out','screencap','-p',binary=True))

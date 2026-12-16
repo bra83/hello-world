@@ -43,7 +43,7 @@ export class BarbaraHostBridge {
   }
   async bindToken(character){
     const payload={entityId:character.characterId,tokenDataUrl:character.assets?.tokenDataUrl,portraitDataUrl:character.assets?.portraitDataUrl};
-    if(this.host?.vtt?.bindEntityToken) return this.host.vtt.bindEntityToken(payload);
+    if(this.host?.vtt?.bindEntityToken){if(Number.isSafeInteger(character.stateVersion)&&character.stateVersion>0)payload.stateVersion=character.stateVersion;const out=await this.host.vtt.bindEntityToken(payload);if(out?.ok === true && out.replayed !== true && Number.isSafeInteger(out.stateVersion) && out.stateVersion > 0 && out.stateVersion >= (Number.isSafeInteger(character.stateVersion) ? character.stateVersion : 0))character.stateVersion=out.stateVersion;return out;}
     localStorage.setItem(`barbara.demo.token.${character.characterId}`, JSON.stringify(payload));
     return {ok:true,resolved:true,mode:this.mode,...payload};
   }

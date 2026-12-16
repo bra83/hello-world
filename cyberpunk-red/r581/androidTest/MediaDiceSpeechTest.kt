@@ -583,6 +583,16 @@ class MediaDiceSpeechTest {
     val scanner=act(third,newNet("SCANNER","deny-scanner","ssp_net_arch_01"))
     assertEquals("UNIMPLEMENTED_NET_OPERATION",scanner.optString("reason"))
     assertEquals(beforeDenied,saved().toString())
+    // A no-change token bind must neither bump the revision nor overwrite the row.
+    val currentVersion=saved().getLong("stateVersion")
+    val bound=third.bindToken(JSONObject().put("entityId",id).put("stateVersion",currentVersion))
+    assertTrue(bound.toString(),bound.optBoolean("ok"))
+    assertFalse(bound.optBoolean("changed"))
+    assertEquals(currentVersion,bound.getLong("stateVersion"))
+    assertEquals(beforeDenied,saved().toString())
+    val staleBind=third.bindToken(JSONObject().put("entityId",id).put("stateVersion",currentVersion-1).put("tokenDataUrl","stale-fixture"))
+    assertEquals("CAS_STATE_VERSION_CONFLICT",staleBind.optString("reason"))
+    assertEquals(beforeDenied,saved().toString())
    }finally{third.close()}
   }finally{runBlocking{dao.delete(id)};db.close()}
   // Instrumentation captures stdout differently on Android; publish only AFTER every
