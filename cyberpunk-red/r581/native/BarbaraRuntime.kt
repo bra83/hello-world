@@ -2505,6 +2505,8 @@ class BarbaraRuntime(private val context: Context) {
     fun loadCharacter(characterId: String?): String? {
         val id = characterId ?: activeCharacterId() ?: return null
         val raw = storedCharacter(id) ?: return null
+        // The single VTT player token belongs to the active ficha only.
+        if (id != activeCharacterId()) return raw
         return try {
             val c = JSONObject(raw)
             val snap = gateway.platformVttSnapshot(activeWorldId(), PLAYER_ACTOR_ID, "gm")
@@ -2544,9 +2546,28 @@ class BarbaraRuntime(private val context: Context) {
         } catch (_: Throwable) { raw }
     }
 
-    /** Commit movement through Barbara VttAuthority; only after CAS succeeds is the character projection updated. */
-    fun updatePosition(characterId: String, requested: JSONObject): JSONObject {
-        val raw = loadCharacter(characterId) ?: error("Personagem não encontrado")
+    // Spatial VTT and durable character revisions are distinct counters.
+    private fun spatialConflict(characterId: String, expected: JSONObject? = null): JSONObject? {
+        val raw = storedCharacter(characterId) ?: return JSONObject().put("ok", false).put("reason", "character_not_found")
+        if (activeCharacterId() != characterId) return JSONObject().put("ok", false).put("blocked", true).put("reason", "ACTIVE_CHARACTER_CHANGED")
+        val actual = JSONObject(raw).optLong("stateVersion", 0L)
+        val requested = expected?.optLong("expectedCharacterStateVersion", -1L) ?: -1L
+        if (requested >= 0L && requested != actual) return JSONObject().put("ok", false).put("blocked", true)
+            .put("reason", "CAS_STATE_VERSION_CONFLICT").put("expectedStateVersion", requested).put("actualStateVersion", actual)
+        return null
+    }
+
+    private fun spatialReceipt(characterId: String, character: JSONObject, coreVersion: Int, mode: String): JSONObject {
+        val saved = saveCharacter(characterId, character.toString())
+        if (!saved.optBoolean("ok", false)) return saved.put("coreStateChanged", true).put("coreStateVersion", coreVersion)
+        return saved.put("mode", mode).put("coreStateVersion", coreVersion)
+            .put("worldPosition", character.optJSONObject("worldPosition"))
+    }
+
+    /** Commit movement through Barbara VttAuthority; report success only after durable character save. */
+    fun updatePosition(characterId: String, requested: JSONObject): JSONObject = synchronized(canonicalTurnLock) {
+        spatialConflict(characterId, requested)?.let { return it }
+        val raw = storedCharacter(characterId) ?: error("Personagem não encontrado")
         val rawX = requested.getDouble("x")
         val rawY = requested.getDouble("y")
         val isGridCoord = rawX > 1.0 || rawY > 1.0
@@ -2597,19 +2618,14 @@ class BarbaraRuntime(private val context: Context) {
             .put("mode", "street")
             .put("travelMode", travelMode)
             .put("coreStateVersion", finalVersion)
+        canonical.remove("expectedCharacterStateVersion")
         val character = JSONObject(raw).put("worldPosition", canonical)
-        saveCharacter(characterId, character.toString())
-        return JSONObject()
-            .put("ok", true)
-            .put("resolved", true)
-            .put("characterId", characterId)
-            .put("mode", "barbara-vtt-authority")
-            .put("worldPosition", canonical)
-            .put("stateVersion", finalVersion)
+        return spatialReceipt(characterId, character, finalVersion, "barbara-vtt-authority")
     }
 
-    fun enterScene(characterId: String, requested: JSONObject): JSONObject {
-        val raw = loadCharacter(characterId) ?: error("Personagem não encontrado")
+    fun enterScene(characterId: String, requested: JSONObject): JSONObject = synchronized(canonicalTurnLock) {
+        spatialConflict(characterId, requested)?.let { return it }
+        val raw = storedCharacter(characterId) ?: error("Personagem não encontrado")
         val character = JSONObject(raw)
         val sceneId = requested.getString("sceneId")
         val poiCode = requested.optString("poiCode").takeIf { it.matches(Regex("[A-X]\\d+")) }
@@ -2662,13 +2678,12 @@ class BarbaraRuntime(private val context: Context) {
             .put("local", JSONObject().put("x", token.getDouble("x") / width).put("y", token.getDouble("y") / height))
             .put("coreStateVersion", version)
         character.put("worldPosition", canonical)
-        saveCharacter(characterId, character.toString())
-        return JSONObject().put("ok", true).put("mode", "barbara-vtt-scene")
-            .put("worldPosition", canonical).put("stateVersion", version)
+        return spatialReceipt(characterId, character, version, "barbara-vtt-scene")
     }
 
-    fun updateScenePosition(characterId: String, requested: JSONObject): JSONObject {
-        val raw = loadCharacter(characterId) ?: error("Personagem não encontrado")
+    fun updateScenePosition(characterId: String, requested: JSONObject): JSONObject = synchronized(canonicalTurnLock) {
+        spatialConflict(characterId, requested)?.let { return it }
+        val raw = storedCharacter(characterId) ?: error("Personagem não encontrado")
         val character = JSONObject(raw)
         val sceneId = requested.getString("sceneId")
         val scene = findScene(sceneId)
@@ -2685,13 +2700,13 @@ class BarbaraRuntime(private val context: Context) {
         canonical.put("mode", "interior").put("sceneId", sceneId)
             .put("local", JSONObject().put("x", token.getDouble("x") / width).put("y", token.getDouble("y") / height))
             .put("coreStateVersion", out.getInt("state_version"))
-        character.put("worldPosition", canonical); saveCharacter(characterId, character.toString())
-        return JSONObject().put("ok", true).put("mode", "barbara-vtt-scene")
-            .put("worldPosition", canonical).put("stateVersion", out.getInt("state_version"))
+        character.put("worldPosition", canonical)
+        return spatialReceipt(characterId, character, out.getInt("state_version"), "barbara-vtt-scene")
     }
 
-    fun exitScene(characterId: String): JSONObject {
-        val raw = loadCharacter(characterId) ?: error("Personagem não encontrado")
+    fun exitScene(characterId: String): JSONObject = synchronized(canonicalTurnLock) {
+        spatialConflict(characterId)?.let { return it }
+        val raw = storedCharacter(characterId) ?: error("Personagem não encontrado")
         val character = JSONObject(raw)
         val prior = character.optJSONObject("worldPosition") ?: JSONObject()
         val returnStreet = JSONObject((prior.optJSONObject("returnStreet") ?: prior).toString())
@@ -2717,13 +2732,13 @@ class BarbaraRuntime(private val context: Context) {
             .put("x", token.getDouble("x") / MAP_WIDTH).put("y", token.getDouble("y") / MAP_HEIGHT)
             .put("mode", "street").put("coreStateVersion", version)
         canonical.remove("sceneId"); canonical.remove("poiCode"); canonical.remove("returnStreet"); canonical.remove("local")
-        character.put("worldPosition", canonical); saveCharacter(characterId, character.toString())
-        return JSONObject().put("ok", true).put("mode", "barbara-vtt-authority")
-            .put("worldPosition", canonical).put("stateVersion", version)
+        character.put("worldPosition", canonical)
+        return spatialReceipt(characterId, character, version, "barbara-vtt-authority")
     }
 
-    fun ensureSceneNpcs(characterId: String, requested: JSONObject): JSONObject {
-        val rawCharacter = loadCharacter(characterId) ?: error("Personagem não encontrado")
+    fun ensureSceneNpcs(characterId: String, requested: JSONObject): JSONObject = synchronized(canonicalTurnLock) {
+        spatialConflict(characterId, requested)?.let { return it }
+        val rawCharacter = storedCharacter(characterId) ?: error("Personagem não encontrado")
         val character = JSONObject(rawCharacter)
         val campaign = campaignStateOf(character)
         val registry = enemyVisualRegistry(campaign)
@@ -2904,13 +2919,15 @@ class BarbaraRuntime(private val context: Context) {
                 .put("disposition", requestProfile?.optString("disposition")?.takeIf { it in setOf("friendly", "neutral", "hostile") } ?: if (danger >= 2) "hostile" else "neutral")
                 .put("status", "alive"))
         }
-        saveCharacter(characterId, character.toString())
-        return JSONObject().put("ok", true).put("sceneId", sceneId).put("poiCode", poiCode)
-            .put("stateVersion", version).put("npcs", roster).put("deadNpcs", dead)
+        val saved = spatialReceipt(characterId, character, version, "barbara-vtt-npcs")
+        if (!saved.optBoolean("ok", false)) return saved
+        return saved.put("sceneId", sceneId).put("poiCode", poiCode)
+            .put("campaignPatch", JSONObject().put("enemyVisualRegistry", registry).put("consumedEnemyVisualIds", consumedArray).put("npcCombat", combatStore))
+            .put("npcs", roster).put("deadNpcs", dead)
             .put("visualRegistryCount", registry.length()).put("consumedVisualCount", consumed.size)
     }
 
-    fun moveSceneNpc(requested: JSONObject): JSONObject {
+    fun moveSceneNpc(requested: JSONObject): JSONObject = synchronized(canonicalTurnLock) {
         val sceneId = requested.getString("sceneId")
         val tokenId = requested.getString("tokenId")
         val nx = requested.getDouble("x").coerceIn(0.0, 1.0)

@@ -82,3 +82,56 @@ test('save, unchanged bind, next save and second character share the same CAS co
   assert.equal((await bridge.saveCharacter({characterId:'b',assets:{tokenDataUrl:'b'}})).ok,true);
   assert.equal(rows.size,2);
 });
+
+test('spatial receipt advances ficha revision, not VTT counter, and preserves unrelated data',async()=>{
+ const c={characterId:'a',stateVersion:10,campaignState:{quest:'keep'},worldPosition:{x:.2,y:.3}};
+ let seen;const receipt={ok:true,resolved:true,characterId:'a',projection:'room-read-model',stateVersion:11,coreStateVersion:400,worldPosition:{x:.4,y:.5}};
+ const bridge=new BarbaraHostBridge({world:{setPosition:async(id,p)=>{seen=p;return receipt}},characters:{upsert:async(id,row)=>({ok:row.stateVersion===11,stateVersion:12})}});
+ bridge.setCharacterProvider(()=>c);
+ assert.equal(await bridge.moveCharacter('a',{x:.4,y:.5}),receipt);
+ assert.equal(seen.expectedCharacterStateVersion,10);
+ assert.equal(c.stateVersion,11); assert.equal(c.worldPosition.x,.4);
+ assert.equal((await bridge.saveCharacter(c)).ok,true); assert.equal(c.stateVersion,12);
+});
+test('street, enter, NPC materialization, move, exit, save share a single durable revision',async()=>{
+ let version=10;const c={characterId:'a',stateVersion:version,campaignState:{objective:'untouched'}};
+ const receipt=(id,p,wp,extra={})=>{
+   assert.equal(id,'a');if(p)assert.equal(p.expectedCharacterStateVersion,version);
+   return {ok:true,projection:'room-read-model',characterId:id,stateVersion:++version,coreStateVersion:900+version,worldPosition:wp,...extra};
+ };
+ const street={mode:'street',x:.3,y:.4},interior={...street,mode:'interior',sceneId:'apartment-template',local:{x:.5,y:.8}};
+ const host={world:{
+   setPosition:async(id,p)=>receipt(id,p,street),
+   enterScene:async(id,p)=>receipt(id,p,interior),
+   setScenePosition:async(id,p)=>receipt(id,p,{...interior,local:{x:.6,y:.7}}),
+   exitScene:async(id)=>receipt(id,null,street)},
+   vtt:{ensureSceneNpcs:async(id,p)=>receipt(id,p,interior,{campaignPatch:{enemyVisualRegistry:{npc:{id:'npc'}},consumedEnemyVisualIds:['v'],npcCombat:{npc:{hp:12}},objective:'never overwrite'}})},
+   characters:{upsert:async(id,row)=>{assert.equal(row.stateVersion,version);return {ok:true,stateVersion:++version}}}};
+ const bridge=new BarbaraHostBridge(host);bridge.setCharacterProvider(()=>c);
+ assert.equal((await bridge.moveCharacter('a',street)).ok,true);
+ assert.equal((await bridge.enterScene('a',{sceneId:'apartment-template'})).ok,true);
+ assert.equal((await bridge.ensureSceneNpcs('a',{sceneId:'apartment-template'})).ok,true);
+ assert.equal(c.campaignState.objective,'untouched');assert.equal(c.campaignState.npcCombat.npc.hp,12);
+ assert.equal((await bridge.moveSceneCharacter('a',{sceneId:'apartment-template',x:.6,y:.7})).ok,true);
+ assert.equal(c.worldPosition.local.x,.6);
+ assert.equal((await bridge.exitScene('a')).ok,true);assert.equal(c.worldPosition.mode,'street');
+ assert.equal((await bridge.saveCharacter(c)).ok,true);assert.equal(c.stateVersion,version);
+});
+for(const [label,response] of [
+ ['failure',{ok:false,reason:'CAS_STATE_VERSION_CONFLICT',stateVersion:99}],
+ ['core-only',{ok:true,characterId:'a',stateVersion:99,coreStateVersion:99,worldPosition:{x:9}}],
+ ['wrong id',{ok:true,characterId:'b',projection:'room-read-model',stateVersion:99,worldPosition:{x:9}}],
+ ['old revision',{ok:true,characterId:'a',projection:'room-read-model',stateVersion:9,worldPosition:{x:9}}]
+])test('spatial rejects '+label,async()=>{
+ const c={characterId:'a',stateVersion:10,worldPosition:{x:.2}};
+ const bridge=new BarbaraHostBridge({world:{setPosition:async()=>response}});bridge.setCharacterProvider(()=>c);
+ assert.equal((await bridge.moveCharacter('a',{x:.8})).ok,false);
+ assert.equal(c.stateVersion,10);assert.equal(c.worldPosition.x,.2);
+});
+test('late spatial response cannot change a different active ficha',async()=>{
+ const a={characterId:'a',stateVersion:10},b={characterId:'b',stateVersion:20};let active=a,finish;
+ const bridge=new BarbaraHostBridge({world:{setPosition:()=>new Promise(r=>finish=r)}});bridge.setCharacterProvider(()=>active);
+ const pending=bridge.moveCharacter('a',{x:.5});active=b;
+ finish({ok:true,characterId:'a',projection:'room-read-model',stateVersion:11,worldPosition:{x:.5}});
+ assert.equal((await pending).ok,false);assert.equal(a.stateVersion,10);assert.equal(b.stateVersion,20);
+});

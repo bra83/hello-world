@@ -47,35 +47,67 @@ export class BarbaraHostBridge {
     localStorage.setItem(`barbara.demo.token.${character.characterId}`, JSON.stringify(payload));
     return {ok:true,resolved:true,mode:this.mode,...payload};
   }
+  setCharacterProvider(provider){ this.characterProvider=provider; }
+  async spatialCall(characterId,payload,invoke,{npc=false}={}){
+    // Legacy callers without a provider still receive the authoritative receipt.
+    const live=this.characterProvider?.();
+    if(this.characterProvider && live?.characterId!==characterId)
+      return {ok:false,resolved:false,blocked:true,reason:'ACTIVE_CHARACTER_CHANGED'};
+    const revision=live?.stateVersion;
+    const request={...(payload||{})};
+    if(Number.isSafeInteger(revision)&&revision>0)request.expectedCharacterStateVersion=revision;
+    const out=await invoke(request);
+    if(!live||out?.ok!==true)return out;
+    if(this.characterProvider?.()!==live||live.stateVersion!==revision)
+      return {ok:false,resolved:false,blocked:true,committed:true,reason:'SPATIAL_RECEIPT_CHARACTER_CHANGED',receipt:out};
+    if(out.replayed===true||out.characterId!==characterId||out.projection!=='room-read-model'||
+       !Number.isSafeInteger(out.stateVersion)||out.stateVersion<=0||
+       (Number.isSafeInteger(revision)&&out.stateVersion<=revision)||
+       (!npc&&!out.worldPosition))
+      return {ok:false,resolved:false,blocked:true,committed:true,reason:'SPATIAL_RECEIPT_INVALID',receipt:out};
+    live.stateVersion=out.stateVersion;
+    if(out.worldPosition)live.worldPosition=out.worldPosition;
+    if(npc&&out.campaignPatch){
+      live.campaignState=live.campaignState||{};
+      for(const key of ['enemyVisualRegistry','consumedEnemyVisualIds','npcCombat'])
+        if(Object.hasOwn(out.campaignPatch,key))live.campaignState[key]=structuredClone(out.campaignPatch[key]);
+    }
+    return out;
+  }
+  syncDemoSpatial(c,saved){
+    if(saved?.ok!==true)return saved;
+    const live=this.characterProvider?.();
+    if(live?.characterId===c.characterId){live.stateVersion=c.stateVersion;live.worldPosition=c.worldPosition}
+    return {...saved,worldPosition:c.worldPosition};
+  }
   async moveCharacter(characterId,worldPosition){
-    if(this.host?.world?.setPosition) return this.host.world.setPosition(characterId,worldPosition);
+    if(this.host?.world?.setPosition) return this.spatialCall(characterId,worldPosition,p=>this.host.world.setPosition(characterId,p));
     const c=await this.loadCharacter(characterId); if(!c) throw new Error('Personagem não encontrado');
     c.worldPosition={...worldPosition,atlasId:worldPosition?.atlasId||'night-city-2045'};
-    await this.saveCharacter(c);
-    return {ok:true,resolved:true,characterId,mode:this.mode,worldPosition:c.worldPosition};
+    return this.syncDemoSpatial(c,await this.saveCharacter(c));
   }
   async enterScene(characterId,payload){
-    if(this.host?.world?.enterScene) return this.host.world.enterScene(characterId,payload);
+    if(this.host?.world?.enterScene) return this.spatialCall(characterId,payload,p=>this.host.world.enterScene(characterId,p));
     const c=await this.loadCharacter(characterId); if(!c) throw new Error('Personagem não encontrado');
     const returnStreet={...(c.worldPosition||{}),mode:'street'};
     c.worldPosition={...returnStreet,mode:'interior',sceneId:payload.sceneId,poiCode:payload.poiCode||null,returnStreet,local:{x:.5,y:.9}};
-    await this.saveCharacter(c); return {ok:true,resolved:true,mode:this.mode,worldPosition:c.worldPosition};
+    return this.syncDemoSpatial(c,await this.saveCharacter(c));
   }
   async moveSceneCharacter(characterId,payload){
-    if(this.host?.world?.setScenePosition) return this.host.world.setScenePosition(characterId,payload);
+    if(this.host?.world?.setScenePosition) return this.spatialCall(characterId,payload,p=>this.host.world.setScenePosition(characterId,p));
     const c=await this.loadCharacter(characterId); if(!c) throw new Error('Personagem não encontrado');
     c.worldPosition={...(c.worldPosition||{}),mode:'interior',sceneId:payload.sceneId,local:{x:payload.x,y:payload.y}};
-    await this.saveCharacter(c); return {ok:true,resolved:true,mode:this.mode,worldPosition:c.worldPosition};
+    return this.syncDemoSpatial(c,await this.saveCharacter(c));
   }
   async exitScene(characterId){
-    if(this.host?.world?.exitScene) return this.host.world.exitScene(characterId);
+    if(this.host?.world?.exitScene) return this.spatialCall(characterId,null,()=>this.host.world.exitScene(characterId));
     const c=await this.loadCharacter(characterId); if(!c) throw new Error('Personagem não encontrado');
     c.worldPosition={...(c.worldPosition?.returnStreet||c.worldPosition||{}),mode:'street'};
     delete c.worldPosition.sceneId; delete c.worldPosition.returnStreet; delete c.worldPosition.local;
-    await this.saveCharacter(c); return {ok:true,resolved:true,mode:this.mode,worldPosition:c.worldPosition};
+    return this.syncDemoSpatial(c,await this.saveCharacter(c));
   }
   async ensureSceneNpcs(characterId,payload){
-    if(this.host?.vtt?.ensureSceneNpcs) return this.host.vtt.ensureSceneNpcs(characterId,payload);
+    if(this.host?.vtt?.ensureSceneNpcs) return this.spatialCall(characterId,payload,p=>this.host.vtt.ensureSceneNpcs(characterId,p),{npc:true});
     const key=`barbara.demo.npcs.${payload.poiCode||payload.sceneId}`;let npcs=JSON.parse(localStorage.getItem(key)||'null');
     if(!npcs){const names=['Mara Kane','Jax Voss','Rin Ortiz','Kiro Cho','Nix Mendez','Vale Rhyne'],mooks=[
       {mookType:'boosterganger',ref:6,dex:5,tech:2,will:2,body:2,move:4,maxHp:20,sp:4,evasion:2,concentration:2,resistTortureDrugsBase:4,cybertechBase:2,weaponId:'veryHeavyPistol',weaponSkill:6},

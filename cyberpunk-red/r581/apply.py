@@ -333,6 +333,8 @@ def apply(root):
     app_js.write_text(roster_text, encoding='utf-8')
     print('Patched token bind CAS and explicit roster operation feedback')
 
+    from spatial_overlay import apply_spatial
+    apply_spatial(app)
     print('Applied 4.1.83 Cyberpunk RED integrity hardening (unsigned source; owner-managed signing required).')
 
 if __name__ == '__main__':

@@ -593,6 +593,43 @@ class MediaDiceSpeechTest {
     val staleBind=third.bindToken(JSONObject().put("entityId",id).put("stateVersion",currentVersion-1).put("tokenDataUrl","stale-fixture"))
     assertEquals("CAS_STATE_VERSION_CONFLICT",staleBind.optString("reason"))
     assertEquals(beforeDenied,saved().toString())
+    // Spatial receipt must equal the Room revision, not the VTT revision.
+    // Activate this test row using the same canonical save as the UI.
+    val activated=third.saveCharacter(id,saved().toString())
+    assertTrue(activated.toString(),activated.optBoolean("ok"))
+    fun spatial(r:JSONObject,prior:Long):JSONObject {
+     assertTrue(r.toString(),r.optBoolean("ok"))
+     assertEquals(id,r.optString("characterId"))
+     assertEquals("room-read-model",r.optString("projection"))
+     assertTrue(r.getLong("stateVersion")>prior)
+     assertEquals(saved().getLong("stateVersion"),r.getLong("stateVersion"))
+     assertTrue(r.has("coreStateVersion"))
+     return r
+    }
+    var rev=saved().getLong("stateVersion")
+    val staleMove=third.updatePosition(id,JSONObject().put("x",0.3).put("y",0.4).put("expectedCharacterStateVersion",rev-1))
+    assertEquals("CAS_STATE_VERSION_CONFLICT",staleMove.optString("reason"))
+    assertEquals(rev,saved().getLong("stateVersion"))
+    val street=spatial(third.updatePosition(id,JSONObject().put("x",0.3).put("y",0.4).put("districtCode","A").put("expectedCharacterStateVersion",rev)),rev)
+    rev=street.getLong("stateVersion")
+    val entered=spatial(third.enterScene(id,JSONObject().put("sceneId","apartment-template").put("expectedCharacterStateVersion",rev)),rev)
+    assertEquals("interior",entered.getJSONObject("worldPosition").getString("mode"))
+    rev=entered.getLong("stateVersion")
+    val npcs=spatial(third.ensureSceneNpcs(id,JSONObject().put("sceneId","apartment-template").put("count",1).put("danger",1)
+      .put("spawnPoints",org.json.JSONArray().put(JSONObject().put("x",0.25).put("y",0.3))).put("expectedCharacterStateVersion",rev)),rev)
+    assertEquals(1,npcs.getJSONArray("npcs").length())
+    assertTrue(npcs.getJSONObject("campaignPatch").getJSONObject("enemyVisualRegistry").length()>0)
+    rev=npcs.getLong("stateVersion")
+    val moved=spatial(third.updateScenePosition(id,JSONObject().put("sceneId","apartment-template").put("x",0.5).put("y",0.6).put("expectedCharacterStateVersion",rev)),rev)
+    rev=moved.getLong("stateVersion")
+    val exited=spatial(third.exitScene(id),rev)
+    assertEquals("street",exited.getJSONObject("worldPosition").getString("mode"))
+    val afterSpatial=saved()
+    assertEquals(exited.getLong("stateVersion"),afterSpatial.getLong("stateVersion"))
+    assertTrue(third.saveCharacter(id,afterSpatial.put("name","Audit spatial persisted").toString()).optBoolean("ok"))
+    assertEquals("Audit spatial persisted",saved().getString("name"))
+    assertEquals(hp,saved().getJSONObject("derived").getInt("hp"))
+    assertEquals(100,saved().getInt("improvementPoints"))
    }finally{third.close()}
   }finally{runBlocking{dao.delete(id)};db.close()}
   // Instrumentation captures stdout differently on Android; publish only AFTER every
