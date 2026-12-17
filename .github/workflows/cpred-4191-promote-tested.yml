@@ -1,0 +1,40 @@
+name: Cyberpunk RED 4.1.91 — promote exact validated build for V1 signing
+on:
+  push:
+    branches: [release/cpred-4191-tested-artifact]
+    paths: ['.github/workflows/cpred-4191-promote-tested.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: bab4117b58e81609a8b17fef705dc8d217a57543
+      RUN_ID: '49990064519'
+      ARTIFACT_ID: '17087422471'
+      ARCHIVE_SHA: 3da917d01320dc7e5f4fb1964099e483ba3f3bd30a616fcfdaecb6d26dc829bf
+    steps:
+      - name: Verify exact successful run and archive
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          jq -e --arg sha "$SOURCE" '.head_sha == $sha and .status == "completed" and .conclusion == "success"' run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" > artifact.json
+          jq -e --arg sha "$SOURCE" --arg digest "sha256:$ARCHIVE_SHA" --argjson run "$RUN_ID" '.workflow_run.id == $run and .workflow_run.head_sha == $sha and .expired == false and .digest == $digest and .name == ("cpred-campaign-candidate-"+$sha)' artifact.json
+          curl --fail --location --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" -o tested.zip
+          printf '%s  tested.zip\n' "$ARCHIVE_SHA" | sha256sum -c -
+          mkdir deliverables
+          unzip -j tested.zip 'BRASEIRO_CYBERPUNK_RED_CAMPAIGN_DEBUG_NAO_ATUALIZA.apk' 'source-commit.txt' 'SHA256SUMS.txt' 'instrumentation.log' -d deliverables
+          test "$(tr -d '\r\n' < deliverables/source-commit.txt)" = "$SOURCE"
+          grep -Fq 'OK (7 tests)' deliverables/instrumentation.log
+          (cd deliverables && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Retain exact input for permanent signing
+        run: |
+          set -euo pipefail
+          gh release create cpred-campaign-candidate-bab4117b58e8 --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --prerelease \
+            --title 'Cyberpunk RED 4.1.91 — verified debug signing input' \
+            --notes 'Exact artifact from successful Android run 49990064519 and source bab4117b58e81609a8b17fef705dc8d217a57543. Debug signature; not an upgrade or final physical acceptance.' \
+            deliverables/*.apk deliverables/SHA256SUMS.txt deliverables/source-commit.txt
