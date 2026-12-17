@@ -45,7 +45,7 @@ export function generateArchitecture({key='generic',kind='generic',danger=1}={})
 const SOURCE_KIND_TO_NETRUN={password:'password',file:'file',control_node:'control',black_ice:'blackIce',root:'root'};
 const normIceLabel=s=>String(s||'').toLowerCase().replace(/[’']/g,'').replace(/[^a-z0-9, x-]+/g,' ').replace(/\s+/g,' ').trim();
 export function sourceBlackIceIds(label){
-  const raw=normIceLabel(label),out=[];
+  const raw=normIceLabel(label).replace(/^black\s+ice\s+/,''),out=[];
   for(const part0 of raw.split(',').map(x=>x.trim()).filter(Boolean)){
     const m=part0.match(/^(.*?)(?:\s*x(\d+))?$/),name=(m?.[1]||part0).trim().replace(/[ -]+/g,'_'),count=Math.max(1,Math.min(8,Number(m?.[2]||1)));
     const id=Object.keys(BLACK_ICE).find(k=>k===name||k.replaceAll('_',' ')===name.replaceAll('_',' '));
@@ -58,17 +58,57 @@ function syncIceScalar(f){if(!f||f.type!=='blackIce'||!Array.isArray(f.iceInstan
 function currentIceInstance(f){if(!f||f.type!=='blackIce')return null;if(Array.isArray(f.iceInstances)&&f.iceInstances.length){syncIceScalar(f);return f.iceInstances[f.activeIceIndex||0]}return f}
 function iceCleared(x){return Number(x?.rez||0)<=0||!!x?.slid||!!x?.stealthBypassed}
 function sourceIceFloorCleared(f){return Array.isArray(f?.iceInstances)&&f.iceInstances.length?f.iceInstances.every(iceCleared):Number(f?.rez||0)<=0||!!f?.slid||!!f?.stealthBypassed}
-function advanceAfterIce(state,f){if(Array.isArray(f?.iceInstances)&&f.iceInstances.length){const next=f.iceInstances.findIndex(x=>!iceCleared(x));if(next>=0){f.activeIceIndex=next;syncIceScalar(f);return{advancedFloor:false,nextIceId:f.iceId}}f.passed=true}else f.passed=true;if(state.currentFloor<state.floors.length-1){state.currentFloor++;state.floors[state.currentFloor].revealed=true;return{advancedFloor:true,nextIceId:null}}return{advancedFloor:false,nextIceId:null}}
+function nextGraphForwardIndex(state){
+  if(!Array.isArray(state?.edges)||!state.edges.length)return state.currentFloor<state.floors.length-1?state.currentFloor+1:-1;
+  const cur=state.floors?.[state.currentFloor];if(!cur)return -1;
+  const forward=(cur.nextIds||[]).map(id=>state.floors.findIndex(x=>x.nodeId===id)).filter(i=>i>=0);
+  return forward.length?forward[0]:-1;
+}
+function advanceAfterIce(state,f){if(Array.isArray(f?.iceInstances)&&f.iceInstances.length){const next=f.iceInstances.findIndex(x=>!iceCleared(x));if(next>=0){f.activeIceIndex=next;syncIceScalar(f);return{advancedFloor:false,nextIceId:f.iceId}}f.passed=true}else f.passed=true;const nextIdx=nextGraphForwardIndex(state);if(nextIdx>=0){state.currentFloor=nextIdx;state.floors[nextIdx].revealed=true;return{advancedFloor:true,nextIceId:null}}return{advancedFloor:false,nextIceId:null}}
 export function importSourceArchitecture(architecture,{nodeIndex=0}={}){
   if(!architecture?.id||!Array.isArray(architecture.nodes)||architecture.nodes.length<2)return null;
-  const floors=architecture.nodes.map((n,i)=>{const type=SOURCE_KIND_TO_NETRUN[n.kind]||'source';const floor={id:`src-${architecture.id}-${i}`,floor:String(n.floor??i+1),type,label:String(n.label||n.kind||`Floor ${i+1}`),dv:n.dv==null?null:Number(n.dv),revealed:i===0,passed:false,identified:false,controlled:false,sourceBound:true,sourceKind:n.kind,sourceLabel:n.label??null};if(type==='blackIce'){const ids=sourceBlackIceIds(n.label);floor.iceInstances=ids.map(makeIceInstance);floor.sourceGuarded=ids.length===0;floor.activeIceIndex=0;if(ids.length)syncIceScalar(floor)}return floor});
+  const rawEdges=Array.isArray(architecture.edges)?architecture.edges.map(e=>[String(e[0]),String(e[1])]):[];
+  const floors=architecture.nodes.map((n,i)=>{const nodeId=String(n.id||`src-${architecture.id}-${i}`);const type=SOURCE_KIND_TO_NETRUN[n.kind]||'source';const floor={id:`src-${architecture.id}-${i}`,nodeId,floor:String(n.floor??i+1),type,label:String(n.label||n.kind||`Floor ${i+1}`),dv:n.dv==null?null:Number(n.dv),revealed:i===0,passed:false,identified:false,controlled:false,sourceBound:true,sourceKind:n.kind,sourceLabel:n.label??null,nextIds:rawEdges.filter(([a])=>a===nodeId).map(([,b])=>b),prevIds:rawEdges.filter(([,b])=>b===nodeId).map(([a])=>a)};if(type==='blackIce'){const ids=Array.isArray(n.ice)&&n.ice.length?n.ice.filter(id=>BLACK_ICE[id]):sourceBlackIceIds(n.label);floor.iceInstances=ids.map(makeIceInstance);floor.sourceGuarded=ids.length===0;floor.activeIceIndex=0;if(ids.length)syncIceScalar(floor)}return floor});
   const ds=architecture.demonStats||{},controller=architecture.controller||{},watchers=[];if(controller.type&&controller.type!=='none'&&Number(ds.interface)>0)watchers.push({id:`controller:${architecture.id}`,name:String(controller.name||architecture.demon||controller.type),kind:controller.type,interface:Number(ds.interface),pathfinderBonus:0,sourceBound:true,location:'gm-determined'});
-  const idx=Math.max(0,Math.min(floors.length-1,Math.trunc(Number(nodeIndex)||0)));for(let i=0;i<=idx;i++)floors[i].revealed=true;
-  return{version:2,key:`street-stories:${architecture.id}`,kind:'source',danger:0,generated:false,canonical:true,sourceBound:true,source:'Tales of the RED: Street Stories Digital v1.2',sourceArchitectureId:architecture.id,sourcePage:architecture.sourcePage,sourceMissionId:architecture.missionId,sourceName:architecture.name,graphComplete:architecture.graphComplete===true,jackedIn:false,currentFloor:idx,actionsUsed:0,turn:1,cloak:null,floors,watchers,log:[]};
+  // A source-defined access point is the sole entry for a NEW run. A saved run is restored by the store, not imported at an arbitrary floor.
+  const entry=architecture.accessPoint?floors.findIndex(f=>f.nodeId===String(architecture.accessPoint)):-1;
+  if(architecture.accessPoint&&entry<0)return null;
+  const idx=entry>=0?entry:Math.max(0,Math.min(floors.length-1,Math.trunc(Number(nodeIndex)||0)));
+  if(entry>=0)floors.forEach((f,i)=>f.revealed=i===entry);else for(let i=0;i<=idx;i++)floors[i].revealed=true;
+  return{version:2,key:`street-stories:${architecture.id}`,kind:'source',danger:0,generated:false,canonical:true,sourceBound:true,source:architecture.source||architecture.sourceRef||'Tales of the RED: Street Stories Digital v1.2',accessPoint:architecture.accessPoint||null,sourceArchitectureId:architecture.id,sourcePage:architecture.sourcePage||architecture.sourceRef,sourceMissionId:architecture.missionId,sourceName:architecture.name,graphComplete:architecture.graphComplete===true,edges:rawEdges,roots:Array.isArray(architecture.roots)?[...architecture.roots]:[],jackedIn:false,currentFloor:idx,actionsUsed:0,turn:1,cloak:null,floors,watchers,log:[]};
 }
-export function setSourceArchitectureFloor(state,nodeIndex=0){if(!state?.sourceBound||!Array.isArray(state.floors)||!state.floors.length)return{ok:false,reason:'not-source-architecture'};const i=Math.max(0,Math.min(state.floors.length-1,Math.trunc(Number(nodeIndex)||0)));state.currentFloor=i;for(let n=0;n<=i;n++)state.floors[n].revealed=true;return{ok:true,state,floor:state.floors[i],nodeIndex:i}}
+export function setSourceArchitectureFloor(state,nodeIndex=0){if(!state?.sourceBound||!Array.isArray(state.floors)||!state.floors.length)return{ok:false,reason:'not-source-architecture'};const i=Math.max(0,Math.min(state.floors.length-1,Math.trunc(Number(nodeIndex)||0)));if(Array.isArray(state.edges)&&state.edges.length){if(i===Number(state.currentFloor||0))return{ok:true,state,floor:state.floors[i],nodeIndex:i};const mv=moveToFloor(state,i);if(!mv.ok)return mv;return{ok:true,state,floor:state.floors[i],nodeIndex:i}}state.currentFloor=i;for(let n=0;n<=i;n++)state.floors[n].revealed=true;return{ok:true,state,floor:state.floors[i],nodeIndex:i}}
 export function markCurrentBlackIceStealthBypassed(state,iceId){const f=state?.floors?.[state.currentFloor];if(!f||f.type!=='blackIce')return{ok:false,reason:'not-black-ice'};const x=Array.isArray(f.iceInstances)?f.iceInstances.find(v=>v.iceId===iceId&&!iceCleared(v)):null;if(x)x.stealthBypassed=true;else if(!f.iceInstances)f.stealthBypassed=true;syncIceScalar(f);return{ok:true,state,allBypassed:sourceIceFloorCleared(f)}}
 export function clearBlackIceStealthBypass(state){for(const f of state?.floors||[]){if(f.type!=='blackIce')continue;f.stealthBypassed=false;for(const x of f.iceInstances||[])x.stealthBypassed=false;syncIceScalar(f)}return state}
+export function connectedFloorIndices(state,fromIndex=state?.currentFloor){
+  if(!Array.isArray(state?.floors)||fromIndex<0||fromIndex>=state.floors.length)return[];
+  if(Array.isArray(state.edges)&&state.edges.length){
+    const cur=state.floors[fromIndex],curId=cur?.nodeId;if(!curId)return[];
+    const adj=new Set();
+    for(const [a,b] of state.edges){if(a===curId)adj.add(b);else if(b===curId)adj.add(a);}
+    return state.floors.map((f,i)=>adj.has(f.nodeId)?i:-1).filter(i=>i>=0);
+  }
+  const out=[];if(fromIndex>0)out.push(fromIndex-1);if(fromIndex<state.floors.length-1)out.push(fromIndex+1);return out;
+}
+export function moveToFloor(state,targetIndexOrId){
+  const floors=state?.floors;if(!Array.isArray(floors)||!floors.length)return{ok:false,reason:'no-architecture'};
+  const curIdx=Number(state.currentFloor||0),cur=floors[curIdx];
+  if(!cur)return{ok:false,reason:'invalid-current-floor'};
+  if(Number(state.depthLockedUntilTurn||0)>Number(state.turn||1))return{ok:false,reason:'depth-locked'};
+  const targetIdx=typeof targetIndexOrId==='string'?floors.findIndex(f=>f.nodeId===targetIndexOrId||f.id===targetIndexOrId):Math.trunc(Number(targetIndexOrId));
+  if(!Number.isInteger(targetIdx)||targetIdx<0||targetIdx>=floors.length)return{ok:false,reason:'invalid-target-floor'};
+  if(targetIdx===curIdx)return{ok:false,reason:'already-on-floor'};
+  const connected=connectedFloorIndices(state,curIdx);
+  if(!connected.includes(targetIdx))return{ok:false,reason:'unconnected-floor'};
+  const target=floors[targetIdx];
+  const isForward=Array.isArray(state.edges)&&state.edges.length?state.edges.some(([a,b])=>a===cur.nodeId&&b===target.nodeId):targetIdx>curIdx;
+  if(isForward){
+    if(cur.type==='password'&&!cur.passed)return{ok:false,reason:'password-blocked'};
+    if(cur.type==='blackIce'&&!sourceIceFloorCleared(cur))return{ok:false,reason:'black-ice-blocked'};
+  }
+  state.currentFloor=targetIdx;target.revealed=true;
+  return{ok:true,floorIndex:targetIdx,nodeId:target.nodeId||target.id,forward:isForward};
+}
 
 export function startNetTurn(state,interfaceRank){state.actionsUsed=0;const penalty=Math.max(0,Math.trunc(Number(state.nextNetActionPenalty)||0));state.actionsMax=netActionsForInterface(interfaceRank)===0?0:Math.max(2,netActionsForInterface(interfaceRank)-penalty);state.nextNetActionPenalty=0;state.turn=(state.turn||0)+1;return state}
 export function spendNetAction(state){const max=state?.actionsMax??0,used=state?.actionsUsed??0;if(!Number.isInteger(max)||max<1||!Number.isInteger(used)||used<0||used>=max)return false;state.actionsUsed=used+1;return true}
@@ -77,6 +117,19 @@ export function pathfinder(state,interfaceRank,rng=Math.random){
   if(!spendNetAction(state))return {ok:false,reason:'no-actions'};
   const roll=rollD10Critical(rng),check=Number(interfaceRank)+roll.total+netBooster(state,'see_ya');let revealed=0;
   if(check<=0)return{ok:true,check,roll,revealed};
+  if(Array.isArray(state.edges)&&state.edges.length){
+    const queue=[state.currentFloor],visited=new Set([state.currentFloor]);
+    while(queue.length&&revealed<check){
+      const idx=queue.shift(),f=state.floors[idx];if(!f)continue;
+      f.revealed=true;revealed++;
+      if(f.type==='password'&&Number(f.dv)>check)continue;
+      for(const nextId of f.nextIds||[]){
+        const ni=state.floors.findIndex(x=>x.nodeId===nextId);
+        if(ni>=0&&!visited.has(ni)){visited.add(ni);queue.push(ni);}
+      }
+    }
+    return {ok:true,check,roll,revealed};
+  }
   for(let i=state.currentFloor;i<state.floors.length;i++){
     const f=state.floors[i];f.revealed=true;revealed++;
     if(f.type==='password'&&Number(f.dv)>check)break;
@@ -88,7 +141,7 @@ export function pathfinder(state,interfaceRank,rng=Math.random){
 export function backdoor(state,interfaceRank,rng=Math.random){
   const f=state.floors[state.currentFloor];if(!f||f.type!=='password')return {ok:false,reason:'not-password'};
   if(!spendNetAction(state))return {ok:false,reason:'no-actions'};
-  const check=interfaceCheck(interfaceRank+netBooster(state,'worm'),f.dv,rng);if(check.success){f.passed=true;if(state.currentFloor<state.floors.length-1)state.currentFloor++;state.floors[state.currentFloor].revealed=true;}
+  const check=interfaceCheck(interfaceRank+netBooster(state,'worm'),f.dv,rng);if(check.success){f.passed=true;const nextIdx=nextGraphForwardIndex(state);if(nextIdx>=0){state.currentFloor=nextIdx;state.floors[nextIdx].revealed=true;}}
   return {ok:true,...check};
 }
 export function eyeDee(state,interfaceRank,rng=Math.random){
@@ -124,10 +177,12 @@ export function installVirus(state,interfaceRank,{dv,requiredActions,effect}={},
  if(check.success){state.viruses=state.viruses||[];state.viruses.push({effect:draft.effect,dv:draft.dv,installedAtTurn:state.turn||1});delete state.virusDraft}
  return{ok:true,complete:true,...check,effect:draft.effect};
 }
-export function advanceFloor(state){
+export function advanceFloor(state,targetIndexOrId=null){
+  if(targetIndexOrId!==null&&targetIndexOrId!==undefined)return moveToFloor(state,targetIndexOrId).ok;
   const f=state?.floors?.[state.currentFloor];if(!f||Number(state.depthLockedUntilTurn||0)>Number(state.turn||1))return false;
   if(f.type==='password'&&!f.passed)return false;if(f.type==='blackIce'&&!sourceIceFloorCleared(f))return false;
-  if(state.currentFloor<state.floors.length-1){state.currentFloor++;state.floors[state.currentFloor].revealed=true;return true;}return false;
+  const nextIdx=nextGraphForwardIndex(state);
+  if(nextIdx>=0){state.currentFloor=nextIdx;state.floors[nextIdx].revealed=true;return true;}return false;
 }
 
 export const NET_PROGRAMS={

@@ -61,8 +61,8 @@ def apply(root):
 
     # Campaign audit: copy only known, compatible packaged modules.
     for folder, names in (
-        ('adapter', ('character_rules.js', 'cpred_role_abilities.js', 'cpred_netrun.js', 'cpred_humanity.js')),
-        ('runtime', ('adventure_engine.js', 'adventure_engine_v2.js')),
+        ('adapter', ('character_rules.js', 'cpred_role_abilities.js', 'cpred_netrun.js', 'cpred_humanity.js', 'cpred_therapy.js')),
+        ('runtime', ('adventure_engine.js', 'adventure_engine_v2.js', 'single_shot_pack_registry.js', 'single_shot_pregen_factory.js')),
     ):
       for name in names:
         source = here.parent / 'adventure-engine' / folder / name
@@ -335,6 +335,25 @@ def apply(root):
 
     from spatial_overlay import apply_spatial
     apply_spatial(app)
+
+    from ui_therapy_companion_overlay import apply_ui_therapy_and_companions
+    apply_ui_therapy_and_companions(app)
+
+    # Ensure worldPosition & travelMode initialize safely on new/old characters and persist on change
+    atlas_js = app / 'atlas.js'
+    if atlas_js.exists():
+        s = atlas_js.read_text(encoding='utf-8')
+        old_travel = "this.travelSelect.onchange=()=>{this.travelMode=this.travelSelect.value;const c=this.getCharacter();if(c?.worldPosition)c.worldPosition.travelMode=this.travelMode;this.renderToken();this.toast(this.travelMode==='vehicle'?'Modo veículo ativado':'Modo a pé ativado');};"
+        new_travel = "this.travelSelect.onchange=async()=>{this.travelMode=this.travelSelect.value;const c=this.getCharacter();if(c){if(!c.worldPosition){const p=this.getPosition();c.worldPosition={atlasId:'night-city-2045',x:p.x,y:p.y,mode:'street'};}c.worldPosition.travelMode=this.travelMode;this.renderToken();await this.bridge.saveCharacter?.(c);}else{this.renderToken();}this.toast(this.travelMode==='vehicle'?'Modo veículo ativado':'Modo a pé ativado');};"
+        old_render_token = "const d=this.nearestDistrict(p.x,p.y),mode=this.getCharacter()?.worldPosition?.travelMode||this.travelMode;"
+        new_render_token = "const ch=this.getCharacter();if(ch&&!ch.worldPosition){ch.worldPosition={atlasId:'night-city-2045',x:p.x,y:p.y,mode:'street',travelMode:this.travelMode||'walk'};}else if(ch?.worldPosition&&!ch.worldPosition.travelMode){ch.worldPosition.travelMode='walk';}const d=this.nearestDistrict(p.x,p.y),mode=ch?.worldPosition?.travelMode||this.travelMode;"
+        if old_travel in s:
+            s = s.replace(old_travel, new_travel, 1)
+        if old_render_token in s:
+            s = s.replace(old_render_token, new_render_token, 1)
+        atlas_js.write_text(s, encoding='utf-8')
+        print('Patched web/app/atlas.js worldPosition & travelMode persistence')
+
     print('Applied 4.1.83 Cyberpunk RED integrity hardening (unsigned source; owner-managed signing required).')
 
 if __name__ == '__main__':

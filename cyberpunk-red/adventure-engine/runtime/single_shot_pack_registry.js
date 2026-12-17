@@ -25,9 +25,98 @@ export const SINGLE_SHOT_NET_ARCHITECTURES=freezeRows([
  net(2,{sourceRef:'Single Shot Pack v1.1:p24',name:'Starter Drone Rig',demons:freeze(['Imp']),floorCount:3,verifiedFacts:freeze(['Password DV6','Control Node: Mini Air Drone','Black ICE: Raven'])}),
  net(3,{sourceRef:'Single Shot Pack v1.1:p25',name:'Oasis Security',demons:freeze(['Imp']),floorCount:5,verifiedFacts:freeze(['Password DV6','Control Node DV8 x2','Password DV8'])}),
  net(4,{sourceRef:'Single Shot Pack v1.1:p26',name:'Clinic Security',demons:freeze(['Imp']),floorCount:6,verifiedFacts:freeze(['Password DV6 x2','Control Node DV6','File DV6'])}),
- net(5,{sourceRef:'Single Shot Pack v1.1:p27',name:'Small Corp Facility',demons:freeze(['Imp','Efreet']),floorCount:8,verifiedFacts:freeze(['Cameras: 1/floor','Control Node: Large Air Drone'])}),
+ net(5,{sourceRef:'Single Shot Pack v1.1:p27',name:'Small Corp Facility',demons:freeze(['Imp','Efreet']),floorCount:10,verifiedFacts:freeze(['Password DV8','File DV8','Black ICE: Raven','Branch 1a-3a: Password DV8, Hellhound, Control Node Cleaning Drones DV6','Branch 1b-4b: Password DV10, Kraken, Cameras DV10, Large Air Drone DV10'])}),
  net(6,{sourceRef:'Single Shot Pack v1.1:p28',name:'Vault',demons:freeze(['Balron']),floorCount:9,verifiedFacts:freeze(['Password DV10','File DV6','Control Node DV8','Control Node DV10 x2','File DV10','File DV12','Black ICE: Hellhound x2','Black ICE: Killer','Black ICE: Scorpion'])})
 ]);
+
+const node=(id,floor,kind,dv,label,extra={})=>freeze({id,floor,kind,dv,label,sourceBound:true,...extra});
+export const SINGLE_SHOT_NET_TOPOLOGIES=freeze({
+ ssp_net_arch_01:freeze({
+  id:'ssp_net_arch_01',registryId:'ssp_net_01',name:'Conapt Security',sourceRef:'Single Shot Pack v1.1:p24',
+  accessPoint:'f1',roots:freeze(['f3']),demons:freeze(['Imp']),graphComplete:true,
+  nodes:freezeRows([
+   node('f1','1','password',6,'Password'),
+   node('f2','2','black_ice',null,'Black ICE: Wisp',{ice:freeze(['wisp'])}),
+   node('f3','3','control_node',6,'Control Node: Ground Drone',{root:true})
+  ]),
+  edges:freezeRows([freeze(['f1','f2']),freeze(['f2','f3'])])
+ }),
+ ssp_net_arch_02:freeze({
+  id:'ssp_net_arch_02',registryId:'ssp_net_02',name:'Starter Drone Rig',sourceRef:'Single Shot Pack v1.1:p24',
+  accessPoint:'f1',roots:freeze(['f3']),demons:freeze(['Imp']),graphComplete:true,
+  nodes:freezeRows([
+   node('f1','1','password',6,'Password'),
+   node('f2','2','black_ice',null,'Black ICE: Raven',{ice:freeze(['raven'])}),
+   node('f3','3','control_node',6,'Control Node: Mini Air Drone',{root:true})
+  ]),
+  edges:freezeRows([freeze(['f1','f2']),freeze(['f2','f3'])])
+ }),
+ ssp_net_arch_03:freeze({
+  id:'ssp_net_arch_03',registryId:'ssp_net_03',name:'Oasis Security',sourceRef:'Single Shot Pack v1.1:p25',
+  accessPoint:'f1',roots:freeze(['f5']),demons:freeze(['Imp']),graphComplete:true,
+  nodes:freezeRows([
+   node('f1','1','password',6,'Password'),
+   node('f2','2','control_node',8,'Control Node: Observation Cameras (1 inside, 1 outside)'),
+   node('f3','3','password',8,'Password'),
+   node('f4','4','black_ice',null,'Black ICE: Hellhound',{ice:freeze(['hellhound'])}),
+   node('f5','5','control_node',8,'Control Node: Automated Turret (located inside store)',{root:true})
+  ]),
+  edges:freezeRows([freeze(['f1','f2']),freeze(['f2','f3']),freeze(['f3','f4']),freeze(['f4','f5'])])
+ }),
+ ssp_net_arch_04:freeze({
+  id:'ssp_net_arch_04',registryId:'ssp_net_04',name:'Clinic Security',sourceRef:'Single Shot Pack v1.1:p26',
+  accessPoint:'f1',roots:freeze(['f6']),demons:freeze(['Imp']),graphComplete:true,
+  nodes:freezeRows([
+   node('f1','1','password',6,'Password'),
+   node('f2','2','control_node',6,'Control Node: Observation Cameras (1 outside, 1 inside elevator)'),
+   node('f3','3','file',6,'File: Appointment schedule or similar data'),
+   node('f4','4','password',6,'Password'),
+   node('f5','5','black_ice',null,'Black ICE: Wisp',{ice:freeze(['wisp'])}),
+   node('f6','6','control_node',8,'Control Node: Sleep Gas Elevator (located inside elevator)',{root:true})
+  ]),
+  edges:freezeRows([freeze(['f1','f2']),freeze(['f2','f3']),freeze(['f3','f4']),freeze(['f4','f5']),freeze(['f5','f6'])])
+ }),
+ ssp_net_arch_05:freeze({
+  id:'ssp_net_arch_05',registryId:'ssp_net_05',name:'Small Corp Facility',sourceRef:'Single Shot Pack v1.1:p27',
+  accessPoint:'f1',roots:freeze(['f3a','f4b']),demons:freeze(['Imp','Efreet']),graphComplete:true,
+  nodes:freezeRows([
+   node('f1','1','password',8,'Password'),
+   node('f2','2','file',8,'File: Appointment schedule or similar data'),
+   node('f3','3','black_ice',8,'Black ICE: Raven',{ice:freeze(['raven'])}),
+   node('f1a','1a','password',8,'Password'),
+   node('f2a','2a','black_ice',null,'Black ICE: Hellhound',{ice:freeze(['hellhound'])}),
+   node('f3a','3a','control_node',6,'Control Node: Cleaning Drones',{root:true}),
+   node('f1b','1b','password',10,'Password'),
+   node('f2b','2b','black_ice',null,'Black ICE: Kraken',{ice:freeze(['kraken'])}),
+   node('f3b','3b','control_node',10,'Control Node: Cameras (1/floor)'),
+   node('f4b','4b','control_node',10,'Control Node: Large Air Drone',{root:true})
+  ]),
+  edges:freezeRows([
+   freeze(['f1','f2']),freeze(['f2','f3']),
+   freeze(['f3','f1a']),freeze(['f1a','f2a']),freeze(['f2a','f3a']),
+   freeze(['f3','f1b']),freeze(['f1b','f2b']),freeze(['f2b','f3b']),freeze(['f3b','f4b'])
+  ])
+ }),
+ ssp_net_arch_06:freeze({
+  id:'ssp_net_arch_06',registryId:'ssp_net_06',name:'Vault',sourceRef:'Single Shot Pack v1.1:p28',
+  accessPoint:'f1',roots:freeze(['f9']),demons:freeze(['Balron']),graphComplete:true,
+  nodes:freezeRows([
+   node('f1','1','password',10,'Password'),
+   node('f2','2','file',6,'File: Vault content manifest'),
+   node('f3','3','control_node',8,'Control Node: Observation Cameras (1 outside vault, 1 inside vault)'),
+   node('f4','4','black_ice',null,'Black ICE: Hellhound•Killer',{ice:freeze(['hellhound','killer'])}),
+   node('f5','5','control_node',10,'Control Node: Vault Door'),
+   node('f6','6','control_node',10,'Control Node: Automated Blood Swarm (located inside vault)'),
+   node('f7','7','black_ice',null,'Black ICE: Hellhound•Scorpion',{ice:freeze(['hellhound','scorpion'])}),
+   node('f8','8','file',10,'File: Sensitive Data'),
+   node('f9','9','file',12,'File: Very Sensitive Data',{root:true})
+  ]),
+  edges:freezeRows([
+   freeze(['f1','f2']),freeze(['f2','f3']),freeze(['f3','f4']),freeze(['f4','f5']),
+   freeze(['f5','f6']),freeze(['f6','f7']),freeze(['f7','f8']),freeze(['f8','f9'])
+  ])
+ })
+});
 
 export function validateSingleShotPackRegistry(){
  const errors=[];

@@ -25,7 +25,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          python -m py_compile cyberpunk-red/r581/apply.py cyberpunk-red/r584/apply.py
+          python -m py_compile cyberpunk-red/r581/apply.py cyberpunk-red/r581/ui_therapy_companion_overlay.py cyberpunk-red/r584/apply.py
       - name: Compile exact native Role helper on JVM (no APK)
         if: always()
         run: |
@@ -59,6 +59,7 @@ jobs:
           test "${#combat_adapters[@]}" -eq 1
           sha256sum "${combat_adapters[0]}"
           CPRED_COMBAT_ADAPTER_PATH="${combat_adapters[0]}" node --test cyberpunk-red/adventure-engine/tests/cpred_combat_candidate_boundaries.test.mjs
+          CPRED_REQUIRE_PACKAGED=1 node --test cyberpunk-red/adventure-engine/tests/surgical_4191_requirements.test.mjs cyberpunk-red/adventure-engine/tests/surgical_4191_final.test.mjs cyberpunk-red/adventure-engine/tests/gameplay_simulations_4191.test.mjs
           node --test cyberpunk-red/r584/tests/atlas_token_zoom.test.mjs
           python cyberpunk-red/r579/tests/flow.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched build-source/android/app/src/main/assets/barbara/cyberpunk-red-4.0.0.zip
           python cyberpunk-red/r580/tests/choices.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl patched build-source/android/app/src/main/assets/barbara/cyberpunk-red-4.0.0.zip

@@ -17,13 +17,16 @@ def adb(*args, binary=False):
     return subprocess.check_output(['adb', *args], timeout=60, text=not binary)
 
 def hierarchy():
-    adb('shell', 'uiautomator', 'dump', '/sdcard/cpred-window.xml')
+    adb('shell', 'rm', '-f', '/sdcard/cpred-window.xml')
+    status = adb('shell', 'uiautomator', 'dump', '/sdcard/cpred-window.xml')
+    if 'ERROR' in status.upper() or 'NULL ROOT' in status.upper():
+        raise ET.ParseError(status)
     xml=adb('shell', 'cat', '/sdcard/cpred-window.xml')
     (out/'last-window.xml').write_text(xml)
     return ET.fromstring(xml)
 
 def tap(label):
-    for attempt in range(12):
+    for attempt in range(24):
         try:
             root = hierarchy()
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ET.ParseError):
@@ -55,6 +58,14 @@ def tap(label):
             adb('shell', 'input', 'tap', str((x1+x2)//2), str((y1+y2)//2))
             print('TOUCH', label, flush=True)
             return
+        disabled_match = any(
+            any(re.search(r'(^|\W)' + re.escape(c) + r'($|\W)', re.sub(r'\s+', ' ', n.get('text', '') or n.get('content-desc', '')).strip().upper()) is not None for c in ({'SALVAR':['SALVAR','SAVE']}.get(label.upper(), [label.upper()])))
+            and n.get('enabled') == 'false'
+            for n in root.iter('node')
+        )
+        if disabled_match:
+            time.sleep(0.5)
+            continue
         try:
             adb('shell', 'input', 'swipe', '500', '1400', '500', '600', '300')
         except Exception:

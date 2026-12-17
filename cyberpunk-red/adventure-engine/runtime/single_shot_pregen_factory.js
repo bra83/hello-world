@@ -3,7 +3,7 @@
 import { getSingleShotPregenIdentity } from './single_shot_pregen_identities.js';
 import { getSingleShotSkillProfile, SINGLE_SHOT_PREGEN_SKILL_PROFILES } from './single_shot_pregen_skill_profiles.js';
 import { getSingleShotLoadout } from './single_shot_pregen_loadouts.js';
-import { SINGLE_SHOT_NET_ARCHITECTURES as CANONICAL_NET_ARCHITECTURES } from './single_shot_pack_registry.js';
+import { SINGLE_SHOT_NET_ARCHITECTURES as CANONICAL_NET_ARCHITECTURES, SINGLE_SHOT_NET_TOPOLOGIES } from './single_shot_pack_registry.js';
 
 const STAT_KEYS = Object.freeze(['INT', 'REF', 'DEX', 'TECH', 'COOL', 'WILL', 'LUCK', 'MOVE', 'BODY', 'EMP']);
 
@@ -395,15 +395,24 @@ export const SINGLE_SHOT_PDF_VERIFIED_SPECS = Object.freeze({
 
 export const SINGLE_SHOT_NET_ARCHITECTURES = Object.freeze(
   Object.fromEntries(
-    CANONICAL_NET_ARCHITECTURES.map((arch, idx) => [
-      `ssp_net_arch_0${idx + 1}`,
-      Object.freeze({
-        ...arch,
-        archId: `ssp_net_arch_0${idx + 1}`,
-        difficulty: idx < 2 ? 'Basic' : idx < 4 ? 'Standard' : idx === 4 ? 'Uncommon' : 'Advanced',
-        floors: arch.verifiedFacts.map((fact, fIdx) => ({ floor: fIdx + 1, detail: fact }))
-      })
-    ])
+    CANONICAL_NET_ARCHITECTURES.map((arch, idx) => {
+      const archId = `ssp_net_arch_0${idx + 1}`;
+      const topo = SINGLE_SHOT_NET_TOPOLOGIES[archId];
+      return [
+        archId,
+        Object.freeze({
+          ...arch,
+          archId,
+          difficulty: idx < 2 ? 'Basic' : idx < 4 ? 'Standard' : idx === 4 ? 'Uncommon' : 'Advanced',
+          accessPoint: topo.accessPoint,
+          roots: topo.roots,
+          graphComplete: topo.graphComplete,
+          nodes: topo.nodes,
+          edges: topo.edges,
+          floors: topo.nodes
+        })
+      ];
+    })
   )
 );
 

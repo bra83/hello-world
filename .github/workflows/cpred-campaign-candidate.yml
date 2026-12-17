@@ -74,7 +74,7 @@ jobs:
           java -cp /tmp/cpred-contracts DiceFramePolicyTest | tee dice-frame-policy.log
       - name: Full adventure and rules regression
         run: |
-          node --test cyberpunk-red/adventure-engine/tests/*.test.mjs | tee rules-regression.log
+          CPRED_REQUIRE_PACKAGED=1 node --test cyberpunk-red/adventure-engine/tests/*.test.mjs | tee rules-regression.log
           NET_ADAPTER=$(find build-source/android/app/src/main/assets/web -path '*/adapter/cpred_netrun.js' -type f)
           test "$(printf '%s\n' "$NET_ADAPTER" | wc -l)" -eq 1
           test -f "$NET_ADAPTER"
@@ -117,6 +117,7 @@ jobs:
           node cyberpunk-red/r576/tests/grounding_ui.cjs | tee grounding-ui.log
           node cyberpunk-red/r577/tests/settings_ui.cjs | tee settings-ui.log
           node cyberpunk-red/r580/tests/media.cjs | tee media.log
+          node cyberpunk-red/r584/tests/gameplay_ui_e2e.cjs | tee gameplay-ui-e2e.log
           python cyberpunk-red/mobile-r573/tests/narrative_repair.py build-source/android/app/wheels/motor_barbara-1.1.2-py3-none-any.whl | tee narrative.log
       - uses: android-actions/setup-android@v3
         with:

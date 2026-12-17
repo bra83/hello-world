@@ -1015,8 +1015,67 @@ class BarbaraRuntime(private val context: Context) {
         val floors = after.optJSONArray("floors") ?: JSONArray()
         val floor = after.optInt("currentFloor", -1)
         require(floors.length() in 2..30 && floor in 0 until floors.length()) { "Floor NET inválido" }
-        if(disconnect) require(floor==0) { "Jack Out deve retornar à entrada" }
-        else require(kotlin.math.abs(evidence.getInt("floorAfter") - evidence.getInt("floorBefore")) <= 1) { "Salto de floor inválido" }
+        if (disconnect) require(floor == 0) { "Jack Out deve retornar à entrada" }
+        else {
+            val fBefore = evidence.getInt("floorBefore")
+            val fAfter = evidence.getInt("floorAfter")
+            require(fAfter == floor && (before.length() == 0 || fBefore == before.optInt("currentFloor",-1))) { "Evidência NET não corresponde à posição persistida" }
+            if (before.length() == 0 && after.optString("sourceArchitectureId").startsWith("ssp_net_")) {
+                require(floor == 0 && floors.optJSONObject(0)?.optString("nodeId") == "f1") { "Single Shot Pack deve iniciar pelo ponto de acesso" }
+            }
+            val beforeEdges = if (before.length() > 0) before.optJSONArray("edges") else after.optJSONArray("edges")
+            val afterEdges = after.optJSONArray("edges")
+            if (before.length() > 0 && beforeEdges != null) {
+                require(afterEdges != null && beforeEdges.toString() == afterEdges.toString()) { "Grafo da arquitetura NET não pode ser alterado pelo cliente" }
+                val persistedFloors = before.optJSONArray("floors") ?: error("Grafo NET sem posições")
+                require(persistedFloors.length() == floors.length()) { "Número de posições NET alterado" }
+                for (i in 0 until floors.length()) {
+                    val a = persistedFloors.getJSONObject(i); val b = floors.getJSONObject(i)
+                    for (k in listOf("nodeId","type","dv","id")) require(a.opt(k)?.toString() == b.opt(k)?.toString()) { "Identidade NET alterada: $k" }
+                }
+            }
+            val edges = beforeEdges
+            if (edges != null && edges.length() > 0 && fAfter != fBefore) {
+                val beforeFloors = before.optJSONArray("floors") ?: floors
+                val beforeNode = beforeFloors.optJSONObject(fBefore)
+                val afterBeforeNode = floors.optJSONObject(fBefore)
+                val afterNode = floors.optJSONObject(fAfter)
+                val bId = beforeNode?.optString("nodeId", "") ?: ""
+                val aId = afterNode?.optString("nodeId", "") ?: ""
+                var connected = false
+                var isForward = false
+                for (ei in 0 until edges.length()) {
+                    val edge = edges.optJSONArray(ei) ?: continue
+                    val u = edge.optString(0, "")
+                    val v = edge.optString(1, "")
+                    if (u == bId && v == aId) { connected = true; isForward = true; break }
+                    if (u == aId && v == bId) { connected = true; break }
+                }
+                require(connected) { "Salto para posição não conectada na arquitetura NET" }
+                if (isForward && beforeNode != null) {
+                    val bType = beforeNode.optString("type", "")
+                    if (bType == "password") {
+                        val cleared = if (action == "net_backdoor") (afterBeforeNode?.optBoolean("passed", false) == true) else beforeNode.optBoolean("passed", false)
+                        require(cleared) { "Password não superado bloqueia avanço NET" }
+                    }
+                    if (bType == "blackIce") {
+                        val iceCheckNode = if (action in setOf("net_zap", "net_slide")) afterBeforeNode else beforeNode
+                        val ices = iceCheckNode?.optJSONArray("iceInstances")
+                        val cleared = if (ices != null && ices.length() > 0) {
+                            (0 until ices.length()).all { idx ->
+                                val x = ices.optJSONObject(idx)
+                                x != null && (x.optInt("rez", 0) <= 0 || x.optBoolean("slid", false) || x.optBoolean("stealthBypassed", false))
+                            }
+                        } else {
+                            iceCheckNode != null && (iceCheckNode.optInt("rez", 0) <= 0 || iceCheckNode.optBoolean("slid", false) || iceCheckNode.optBoolean("stealthBypassed", false))
+                        }
+                        require(cleared) { "Black ICE ativo bloqueia avanço NET" }
+                    }
+                }
+            } else {
+                require(kotlin.math.abs(fAfter - fBefore) <= 1) { "Salto de floor inválido" }
+            }
+        }
         if(action=="net_advance" && before.optInt("depthLockedUntilTurn",0)>before.optInt("turn",1))
             require(floor==before.optInt("currentFloor",0)) { "Movimento NET bloqueado" }
         if (action == "net_virus") {
@@ -1822,6 +1881,147 @@ class BarbaraRuntime(private val context: Context) {
             require(evidence.optLong("startsAtMinute", -1L) == now) { "Início Sandevistan divergente" }; require(afterSand.optLong("activeUntilMinute", -1L) == now + 1L && evidence.optLong("activeUntilMinute", -1L) == now + 1L) { "Duração Sandevistan divergente" }; require(afterSand.optLong("cooldownUntilMinute", -1L) == now + 61L && evidence.optLong("cooldownUntilMinute", -1L) == now + 61L) { "Cooldown Sandevistan divergente" }
             return
         }
+        if (mechanic == "therapy") {
+            require(action in setOf("therapy_start", "therapy_resolve")) { "Ação de terapia não suportada" }
+            val beforeTherapy = previous.optJSONObject("campaignState")?.optJSONObject("therapy")
+            val therapy = next.optJSONObject("campaignState")?.optJSONObject("therapy") ?: error("Estado de terapia ausente")
+            val beforeClock = previous.optJSONObject("campaignState")?.optJSONObject("worldClock")?.optLong("elapsedMinutes", 0L) ?: 0L
+            val afterClock = next.optJSONObject("campaignState")?.optJSONObject("worldClock")?.optLong("elapsedMinutes", 0L) ?: 0L
+            val officialCosts = mapOf("humanity_standard" to 500, "humanity_extreme" to 1000, "addiction" to 1000)
+            if (action == "therapy_start") {
+                val existingPlan = beforeTherapy?.optJSONObject("activePlan")
+                require(existingPlan == null) { "Já existe uma terapia ativa em andamento" }
+                val plan = therapy.optJSONObject("activePlan") ?: error("Plano de terapia ausente")
+                val therapyId = plan.optString("therapyId")
+                val officialCost = officialCosts[therapyId] ?: error("Tipo de terapia inválido")
+                val clinicianId = evidence.optString("clinicianId", plan.optString("clinicianId"))
+                val patientId = evidence.optString("patientId", plan.optString("patientId"))
+                val clinicianRole = evidence.optString("clinicianRole", "medtech").lowercase()
+                require(clinicianRole == "medtech") { "Terapia exige um profissional Medtech" }
+                require(clinicianId.isNotBlank() && patientId == previous.optString("characterId") && clinicianId != patientId && plan.optString("clinicianId")==clinicianId && plan.optString("patientId")==patientId) { "Paciente ou profissional inválido" }
+                require(plan.optInt("clinicianTech",-1) in 1..10 && plan.optInt("clinicianMedicalTech",-1) in 0..10) { "Atributos Medtech ausentes ou inválidos" }
+                storedCharacter(clinicianId)?.let { raw ->
+                    val clinician = JSONObject(raw)
+                    require(CpredRoleAdvancement.rankOf(clinician,"medtech") in 1..10) { "Ficha do profissional não possui função Medtech" }
+                    val medicine = CpredRoleAdvancement.stateOf(clinician,"medtech")?.optJSONObject("medicine") ?: error("Medicine ausente")
+                    val skill = medicine.optInt("pharmaceuticals",0)+medicine.optInt("cryosystem",0)
+                    require(plan.optInt("clinicianTech") == clinician.optJSONObject("stats")?.optInt("TECH",-1) && plan.optInt("clinicianMedicalTech")==skill) { "Atributos divergem da ficha Medtech" }
+                }
+                val startedAt = plan.optLong("startedAtMinute", -1L)
+                val completesAt = plan.optLong("completesAtMinute", -1L)
+                require(startedAt == beforeClock && completesAt == startedAt + 10080L) { "Duração oficial de terapia deve ser 7 dias (10080 min)" }
+                val cost = evidence.optInt("cost", plan.optInt("cost", -1))
+                require(cost == officialCost && plan.optInt("cost", -1) == officialCost) { "Custo oficial de terapia divergente" }
+                val beforeCash = previous.optJSONObject("economy")?.optInt("eurobucks", 0) ?: 0
+                val afterCash = next.optJSONObject("economy")?.optInt("eurobucks", 0) ?: 0
+                require(beforeCash >= officialCost && afterCash == beforeCash - officialCost) { "Saldo ou débito de terapia inválido" }
+            } else {
+                val prevPlan = beforeTherapy?.optJSONObject("activePlan") ?: error("Nenhuma terapia ativa para resolver")
+                require(therapy.opt("activePlan") == null || therapy.opt("activePlan") == JSONObject.NULL) { "Plano de terapia ainda ativo após resolução" }
+                val completesAt = prevPlan.optLong("completesAtMinute", Long.MAX_VALUE)
+                require(afterClock == maxOf(beforeClock, completesAt)) { "Relógio de terapia deve avançar apenas o intervalo necessário" }
+                val therapyId = prevPlan.optString("therapyId")
+                val officialDv = if (therapyId == "humanity_extreme") 17 else 15
+                require(prevPlan.optInt("dv", officialDv) == officialDv) { "DV oficial de terapia divergente" }
+                val beforeHum = previous.optJSONObject("derived")?.optInt("humanity", 0) ?: 0
+                val afterHum = next.optJSONObject("derived")?.optInt("humanity", 0) ?: 0
+                val maxHum = CpredAdventureHumanity.maxHumanity(next)
+                require(afterHum in beforeHum..maxHum) { "Humanidade após terapia fora dos limites oficiais (0..$maxHum)" }
+                if (therapyId == "addiction") require(afterHum == beforeHum) { "Terapia de dependência não restaura Humanidade" }
+                val first = evidence.getInt("d10First")
+                val extra = evidence.getInt("d10Extra")
+                require(first in 1..10 && (if (first == 1 || first == 10) extra in 1..10 else extra == 0)) { "D10 de terapia inválido" }
+                val total = when(first) { 1 -> first-extra; 10 -> first+extra; else -> first }
+                require(evidence.getInt("d10Total") == total) { "Total D10 de terapia divergente" }
+                val tech = prevPlan.getInt("clinicianTech"); val medicalTech = prevPlan.getInt("clinicianMedicalTech")
+                require(tech in 1..10 && medicalTech in 0..10) { "Atributos do Medtech inválidos" }
+                require(evidence.getBoolean("success") == (tech+medicalTech+total > officialDv)) { "Sucesso da terapia divergente do DV" }
+                require(evidence.has("d6Rolls")) { "Evidência de dados de terapia ausente" }
+                if (evidence.has("d6Rolls")) {
+                    val rolls = evidence.optJSONArray("d6Rolls") ?: JSONArray()
+                    val expectedDice = when (therapyId) { "humanity_standard" -> 2; "humanity_extreme" -> 4; else -> 0 }
+                    if (evidence.optBoolean("success", false)) {
+                        require(rolls.length() == expectedDice) { "Quantidade de d6 da terapia divergente" }
+                        val sumD6 = (0 until rolls.length()).sumOf { rolls.optInt(it, 0) }
+                        require((0 until rolls.length()).all { rolls.optInt(it, 0) in 1..6 }) { "Valor de d6 inválido na terapia" }
+                        require(afterHum == minOf(maxHum, beforeHum + sumD6)) { "Recuperação de Humanidade divergente da rolagem" }
+                    } else {
+                        require(afterHum == beforeHum) { "Terapia fracassada não pode recuperar Humanidade" }
+                    }
+                }
+            }
+            return
+        }
+        if (mechanic == "ally_control") {
+            require(action in setOf("ally_mode_set", "ally_proposal_enqueue", "ally_proposal_approve", "ally_proposal_reject", "ally_action_authorize")) { "Ação de controle de aliados não suportada" }
+            val allyCtrl = next.optJSONObject("campaignState")?.optJSONObject("allyControl") ?: error("Estado allyControl ausente")
+            val byMember = allyCtrl.optJSONObject("byMember") ?: error("Mapa byMember ausente")
+            val proposals = allyCtrl.optJSONArray("proposals") ?: JSONArray()
+            val memberId = evidence.optString("memberId")
+            require(memberId.isNotBlank()) { "memberId obrigatório" }
+            val validModes = setOf("EU", "MESTRE", "MESTRE COM CURADORIA")
+            val oldCtrl = allyState(previous)
+            val oldMembers = oldCtrl.getJSONObject("byMember")
+            val oldProposals = oldCtrl.getJSONArray("proposals")
+            val oldUsed = oldCtrl.getJSONArray("usedAuthorizations")
+            if (action != "ally_action_authorize") require((allyCtrl.optJSONArray("usedAuthorizations") ?: JSONArray()).toString()==oldUsed.toString()) { "Histórico de autorizações é imutável" }
+            for (key in oldMembers.keys()) if (key != memberId || action !in setOf("ally_mode_set","ally_proposal_enqueue"))
+                require(oldMembers.optJSONObject(key)?.toString()==byMember.optJSONObject(key)?.toString()) { "Outro aliado não pode ser alterado" }
+            for (key in byMember.keys()) if (key != memberId) require(oldMembers.has(key)) { "Inclusão independente de aliado proibida" }
+            if (action in setOf("ally_mode_set","ally_action_authorize")) require(proposals.toString()==oldProposals.toString()) { "Fila de propostas não pode ser alterada nesta ação" }
+            if (action == "ally_proposal_enqueue") {
+                require(proposals.length()==oldProposals.length()+1 && (0 until oldProposals.length()).all { oldProposals.optJSONObject(it)?.toString()==proposals.optJSONObject(it)?.toString() }) { "Fila anterior deve ser preservada" }
+                val newRow = proposals.getJSONObject(proposals.length()-1)
+                require(newRow.optString("id")==evidence.optString("proposalId") && newRow.optString("sceneId")==allySceneId(previous) && newRow.optString("suggestion").isNotBlank() && (0 until oldProposals.length()).none { oldProposals.optJSONObject(it)?.optString("id")==newRow.optString("id") }) { "Proposta nova inválida" }
+            }
+            if (action in setOf("ally_proposal_approve","ally_proposal_reject")) {
+                require(proposals.length()==oldProposals.length()) { "Fila de propostas divergente" }
+                for (i in 0 until oldProposals.length()) {
+                    val old = oldProposals.getJSONObject(i); val updated = proposals.getJSONObject(i)
+                    if (old.optString("id")!=evidence.optString("proposalId")) require(old.toString()==updated.toString()) { "Outra proposta foi alterada" }
+                }
+            }
+            if (action == "ally_mode_set") {
+                val mode = byMember.optJSONObject(memberId)?.optString("mode")?.uppercase() ?: ""
+                require(mode in validModes) { "Modo de controle inválido: $mode" }
+            } else if (action == "ally_proposal_enqueue") {
+                val mode = byMember.optJSONObject(memberId)?.optString("mode")?.uppercase() ?: "MESTRE"
+                require(mode == "MESTRE COM CURADORIA") { "Fila de propostas exige modo MESTRE COM CURADORIA" }
+                val propId = evidence.optString("proposalId")
+                require(propId.isNotBlank()) { "proposalId obrigatório" }
+                val found = (0 until proposals.length()).mapNotNull { proposals.optJSONObject(it) }.any { it.optString("id") == propId && it.optString("memberId") == memberId && it.optString("status") == "pending" }
+                require(found) { "Proposta pendente não persistida" }
+            } else if (action == "ally_proposal_approve" || action == "ally_proposal_reject") {
+                val propId = evidence.optString("proposalId")
+                val expectedStatus = if (action == "ally_proposal_approve") "approved" else "rejected"
+                val prevProposals = previous.optJSONObject("campaignState")?.optJSONObject("allyControl")?.optJSONArray("proposals") ?: JSONArray()
+                val wasPending = (0 until prevProposals.length()).mapNotNull { prevProposals.optJSONObject(it) }.firstOrNull { it.optString("id") == propId && it.optString("memberId")==memberId && it.optString("status") == "pending" }
+                val isUpdated = (0 until proposals.length()).mapNotNull { proposals.optJSONObject(it) }.any { it.optString("id") == propId && it.optString("memberId")==memberId && it.optString("status") == expectedStatus && it.optString("sceneId")==wasPending?.optString("sceneId") && it.optString("suggestion")==wasPending?.optString("suggestion") }
+                require(wasPending != null && wasPending.optString("sceneId")==allySceneId(previous) && isUpdated) { "Transição de proposta inválida" }
+            } else if (action == "ally_action_authorize") {
+                val mode = effectiveAllyMode(previous,memberId).uppercase()
+                val actor = evidence.optString("actor", "player").lowercase()
+                val sceneId = evidence.optString("sceneId")
+                val actionText = evidence.optString("actionText")
+                val authId = evidence.optString("authId", evidence.optString("proposalId"))
+                require(sceneId == allySceneId(previous) && actionText.isNotBlank() && authId.isNotBlank()) { "Autorização exige cena vigente, ação e authId único" }
+                val prevUsed = previous.optJSONObject("campaignState")?.optJSONObject("allyControl")?.optJSONArray("usedAuthorizations") ?: JSONArray()
+                val afterUsed = allyCtrl.optJSONArray("usedAuthorizations") ?: JSONArray()
+                val alreadyUsed = (0 until prevUsed.length()).any { prevUsed.optString(it) == authId }
+                require(!alreadyUsed) { "Autorização já consumida; reutilização proibida" }
+                val recorded = (0 until afterUsed.length()).any { afterUsed.optString(it) == authId }
+                require(recorded && afterUsed.length()==prevUsed.length()+1 && (0 until prevUsed.length()).all { prevUsed.optString(it)==afterUsed.optString(it) }) { "Consumo único da autorização não persistido" }
+                if (mode == "EU") require(actor == "player") { "Modo EU permite autorização somente pelo jogador" }
+                if (mode == "MESTRE") require(actor == "master") { "Modo MESTRE requer execução do Mestre" }
+                if (mode == "MESTRE COM CURADORIA") {
+                    val propId = evidence.optString("proposalId")
+                    val persistedProps = allyState(previous).getJSONArray("proposals")
+                    val approved = (0 until persistedProps.length()).mapNotNull { persistedProps.optJSONObject(it) }.any { it.optString("id") == propId && it.optString("memberId") == memberId && it.optString("status") == "approved" && it.optString("sceneId")==sceneId && it.optString("suggestion")==actionText }
+                    require(approved) { "Modo MESTRE COM CURADORIA exige proposta explicitamente aprovada" }
+                }
+            }
+            return
+        }
         require(mechanic == "combat") { "Mecânica tipada não suportada" }
         val coreCombatActions = setOf("player_attack", "player_explosive", "explosive_scatter", "player_melee", "player_grab", "player_choke", "player_throw", "player_run", "reload_weapon", "put_out_fire", "use_object", "use_skill", "stabilize", "use_speedheal", "street_drug_administer", "npc_attack", "death_save", "npc_death_save", "initiative", "advance_turn", "end_combat")
         val supplementalCombatActions = setOf(
@@ -2032,6 +2232,9 @@ class BarbaraRuntime(private val context: Context) {
                 require(inventoryQuantity(previous, "speedheal") > 0 && inventoryQuantity(next, "speedheal") == inventoryQuantity(previous, "speedheal") - 1) { "Consumo do Speedheal divergente" }
             }
             "npc_attack" -> {
+                val npcId = evidence.optString("npcId")
+                if (npcId.isNotBlank() && allyState(previous).optJSONObject("byMember")?.has(npcId)==true)
+                    require(effectiveAllyMode(previous,npcId)=="MESTRE") { "Turno automático proibido para aliado controlado pelo jogador" }
                 val before = combatPlayer(previous)
                 val after = combatPlayer(next)
                 require(after.optInt("hp", Int.MAX_VALUE) <= before.optInt("hp", Int.MAX_VALUE)) { "NPC não pode curar o personagem" }
@@ -2132,6 +2335,26 @@ class BarbaraRuntime(private val context: Context) {
                 .put("blocked", true)
                 .put("reason", "UNAUTHORIZED_PROGRESSION_CHANGE")
         }
+        if (existingObj != null && existingObj.optLong("stateVersion", 0L) > 0L) {
+            val prevTherapy = existingObj.optJSONObject("campaignState")?.optJSONObject("therapy")?.toString() ?: "{}"
+            val nextTherapy = character.optJSONObject("campaignState")?.optJSONObject("therapy")?.toString() ?: "{}"
+            if (prevTherapy != nextTherapy) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("resolved", false)
+                    .put("blocked", true)
+                    .put("reason", "UNAUTHORIZED_THERAPY_MUTATION")
+            }
+            val prevAlly = allyState(existingObj).toString()
+            val nextAlly = allyState(character).toString()
+            if (prevAlly != nextAlly) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("resolved", false)
+                    .put("blocked", true)
+                    .put("reason", "UNAUTHORIZED_ALLY_CONTROL_MUTATION")
+            }
+        }
 
         val priorVersion = existingObj?.optLong("stateVersion", 0L) ?: 0L
         val nextVersion = maxOf(priorVersion + 1L, character.optLong("stateVersion", 1L))
@@ -2180,10 +2403,13 @@ class BarbaraRuntime(private val context: Context) {
             .put("transactionId", result.optString("transaction_id"))
     }
 
-    fun commitCharacterMechanic(payload: JSONObject): JSONObject = synchronized(canonicalTurnLock) {
+    fun commitCharacterMechanic(payload: JSONObject): JSONObject = commitCharacterMechanicInternal(payload, false)
+
+    private fun commitCharacterMechanicInternal(payload: JSONObject, executingAllyTurn: Boolean): JSONObject = synchronized(canonicalTurnLock) {
         val characterId = payload.getString("characterId")
         val mechanic = payload.getString("mechanic")
         val action = payload.getString("action")
+        if (action == "ally_action_authorize") require(executingAllyTurn) { "Autorização só pode ser consumida ao executar a ação" }
         val evidence = payload.getJSONObject("evidence")
         val previous = storedCharacter(characterId)?.let(::JSONObject) ?: error("Personagem canônico inexistente")
         var character = JSONObject(payload.getJSONObject("character").toString())
@@ -2202,6 +2428,8 @@ class BarbaraRuntime(private val context: Context) {
         } else {
             if(!CpredCampaignLedger.sameProgression(previous,character))
                 return JSONObject().put("ok",false).put("resolved",false).put("blocked",true).put("reason","UNAUTHORIZED_PROGRESSION_CHANGE")
+            if (mechanic != "ally_control") require(allyState(previous).toString() == allyState(character).toString()) { "Mudança de controle de aliados fora de transação autorizada" }
+            if (mechanic != "therapy") require((previous.optJSONObject("campaignState")?.optJSONObject("therapy")?.toString() ?: "{}") == (character.optJSONObject("campaignState")?.optJSONObject("therapy")?.toString() ?: "{}")) { "Mudança de terapia fora de transação autorizada" }
             validateMechanicTransition(previous, character, mechanic, action, evidence)
         }
         character.remove("_expectedStateVersion")
@@ -2227,6 +2455,8 @@ class BarbaraRuntime(private val context: Context) {
             "world" -> if (action == "night_city_weather") "cpred-night-city-weather://weather" else "cpred-no-place-like-home-v1.0://headquarters"
             "downtime" -> if (action.startsWith("salvage_")) "cpred-salvaging-night-city://downtime" else "cpred-no-place-like-home-v1.0://headquarters"
             "interface_red" -> "cpred-interface-red://runtime"
+            "therapy" -> "cpred-core-v1.25://therapy"
+            "ally_control" -> "cpred-core-v1.25://party-control"
             else -> "cpred-core-v1.25://friday-night-firefight"
         }
         val ruleRefs = JSONArray().put(ruleRef)
@@ -2259,6 +2489,14 @@ class BarbaraRuntime(private val context: Context) {
         }
         if (mechanic == "hope_reborn" && action == "hope_agent_reboot") {
             effects.put(JSONObject().put("type", "time_advance").put("unit", "minute").put("amount", 5))
+        }
+        if (mechanic == "therapy" && action == "therapy_resolve") {
+            val elapsedBefore = normalizedWorldClock(previous).optLong("elapsedMinutes",0L)
+            val elapsedAfter = normalizedWorldClock(character).optLong("elapsedMinutes",0L)
+            val delta = elapsedAfter-elapsedBefore
+            require(delta in 0L..10080L) { "Intervalo de terapia inválido" }
+            if (delta > 0L) effects.put(JSONObject().put("type","time_advance").put("unit","minute").put("amount",delta.toInt()))
+            expireStreetDrugsForClock(character, elapsedAfter)
         }
         if (mechanic == "downtime" && action in setOf("salvage_complete", "no_place_like_home_practice")) {
             val days = evidence.optInt("days", 0)
@@ -2323,9 +2561,65 @@ class BarbaraRuntime(private val context: Context) {
             .put("insufficientEvidence", result.optJSONObject("retrieval")?.optBoolean("insufficient_evidence", false) ?: false)
     }
 
-    private fun submitTurn(payload: JSONObject, inputChannel: String): JSONObject {
+    private fun allyState(c: JSONObject): JSONObject {
+        val raw = c.optJSONObject("campaignState")?.optJSONObject("allyControl") ?: JSONObject()
+        return JSONObject(raw.toString()).put("byMember",raw.optJSONObject("byMember") ?: JSONObject())
+            .put("proposals",raw.optJSONArray("proposals") ?: JSONArray())
+            .put("usedAuthorizations",raw.optJSONArray("usedAuthorizations") ?: JSONArray())
+    }
+
+    private fun allySceneId(c: JSONObject): String {
+        val p = c.optJSONObject("worldPosition") ?: JSONObject()
+        return listOf("sceneId","poiCode","district").map { p.optString(it,"") }.firstOrNull { it.isNotBlank() && it != "null" } ?: "street"
+    }
+
+    private fun effectiveAllyMode(c: JSONObject, memberId: String): String =
+        allyState(c).optJSONObject("byMember")?.optJSONObject(memberId)?.optString("mode")?.takeIf { it.isNotBlank() }
+            ?: c.optJSONObject("campaignState")?.optJSONObject("session")?.optString("allyControlMode","MESTRE") ?: "MESTRE"
+
+    private fun consumeAllyCommand(payload: JSONObject, inputChannel: String, text: String): JSONObject? {
+        val cmd = payload.optJSONObject("allyCommand") ?: run {
+            require(!text.startsWith("[ALIADO ")) { "Ação de aliado exige comando estruturado" }
+            return null
+        }
+        require(inputChannel == "PLAYER_ACTION") { "Comandos de aliados exigem canal de jogador" }
+        val characterId = payload.getString("characterId")
+        require(characterId == activeCharacterId()) { "Personagem ativo mudou" }
+        val current = storedCharacter(characterId)?.let(::JSONObject) ?: error("Personagem não encontrado")
+        val memberId = cmd.getString("memberId")
+        val actionText = cmd.getString("actionText").trim()
+        val authId = cmd.getString("authId")
+        val sceneId = cmd.getString("sceneId")
+        require(memberId.isNotBlank() && actionText.isNotBlank() && authId.isNotBlank() && text == "[ALIADO $memberId] $actionText") { "Texto do comando não corresponde à autorização" }
+        require(sceneId == allySceneId(current)) { "Cena da autorização mudou" }
+        val ctrl = allyState(current)
+        require(ctrl.optJSONObject("byMember")?.has(memberId) == true || storedCharacter(memberId) != null) { "Aliado não vinculado" }
+        val mode = effectiveAllyMode(current, memberId)
+        require(mode == "EU" || mode == "MESTRE COM CURADORIA") { "Personagem é controlado pelo Mestre" }
+        if (mode == "MESTRE COM CURADORIA") {
+            val proposalId = cmd.getString("proposalId")
+            require(authId == proposalId) { "Identidade da autorização divergente" }
+            val props = ctrl.getJSONArray("proposals")
+            val proposal = (0 until props.length()).mapNotNull { props.optJSONObject(it) }.firstOrNull { it.optString("id")==proposalId }
+                ?: error("Proposta inexistente")
+            require(proposal.optString("status")=="approved" && proposal.optString("memberId")==memberId &&
+                proposal.optString("sceneId")==sceneId && proposal.optString("suggestion")==actionText) { "Ação não aprovada nesta cena" }
+        }
+        val used = ctrl.getJSONArray("usedAuthorizations")
+        require((0 until used.length()).none { used.optString(it)==authId }) { "Autorização já consumida" }
+        used.put(authId)
+        campaignStateOf(current).put("allyControl",ctrl)
+        val evidence = JSONObject(cmd.toString()).put("actor","player")
+        val committed = commitCharacterMechanicInternal(JSONObject().put("characterId",characterId).put("mechanic","ally_control")
+            .put("action","ally_action_authorize").put("character",current).put("evidence",evidence), true)
+        require(committed.optBoolean("ok",false)) { "Motor recusou autorização" }
+        return committed
+    }
+
+    private fun submitTurn(payload: JSONObject, inputChannel: String): JSONObject = synchronized(canonicalTurnLock) {
         val text = payload.optString("text").trim()
         require(text.isNotEmpty()) { "Texto da ação obrigatório" }
+        val allyReceipt = consumeAllyCommand(payload,inputChannel,text)
         val worldContext = payload.optString("worldContext").trim().take(12000)
         val narrationDirective = if (inputChannel == "PLAYER_ACTION") """
             |INSTRUÇÃO DE NARRAÇÃO: responda em PT-BR natural como Mestre de RPG. Para ações importantes, produza narração substancial, sensorial e contínua, sem truncar em um parágrafo curto. Mostre o que o personagem percebe, NPCs agindo por objetivos próprios, ambiente, horário, clima e consequências do mundo quando forem relevantes. Não determine sentimentos, pensamentos ou decisões internas do personagem do jogador. Termine a cena com uma abertura explícita e contextual para a decisão do jogador, como “O que você faz?”, sem decidir por ele.
@@ -2361,7 +2655,8 @@ class BarbaraRuntime(private val context: Context) {
                 ?.let { response.put("worldTimeAdvance", it) }
         }
         if (inputChannel == "GM_HELP") manualEvidenceProjection(committed)?.let { response.put("manualAnswer", it) }
-        return response
+        allyReceipt?.let { response.put("allyAuthorization", it) }
+        response
     }
 
     fun createWorldBackup(label: String): JSONObject {
@@ -3594,7 +3889,7 @@ class BarbaraRuntime(private val context: Context) {
                 if (operation == "JACK_IN" && state.optBoolean("jackedIn", false))
                     return denyNet("ALREADY_JACKED_IN")
                 val floor = action.optInt("floor", 0)
-                val maxFloors = listOf(3, 3, 5, 6, 8, 9)[archId.last().digitToInt() - 1]
+                val maxFloors = listOf(3, 3, 5, 6, 10, 9)[archId.last().digitToInt() - 1]
                 if (operation in basicChecks && floor !in 1..maxFloors) return denyNet("NET_FLOOR_OUT_OF_RANGE")
                 if (operation in setOf("EYE_DEE", "CONTROL_NODE", "VIRUS") && action.optString("targetId").isBlank())
                     return denyNet("NET_TARGET_ID_REQUIRED")
@@ -4584,6 +4879,23 @@ object CpredAdventureHumanity {
     }
     fun penalty(nominal: Int, borgware: Boolean, medicalGrade: Boolean, eligible: Boolean): Int =
         if (medicalGrade || !eligible || nominal <= 0) 0 else if (borgware) 4 else 2
+    fun maxHumanity(character: JSONObject): Int {
+        val baseEmp = (character.optJSONObject("stats")?.optInt("EMP", 0) ?: 0).coerceAtLeast(0)
+        val cyberware = character.optJSONArray("cyberware") ?: JSONArray()
+        var totalPenalty = 0
+        for (i in 0 until cyberware.length()) {
+            val item = cyberware.optJSONObject(i) ?: continue
+            if (!item.optBoolean("installed", true)) continue
+            val medicalGrade = item.optBoolean("medicalGrade", false)
+            val eligible = item.optBoolean("maxHumanityPenaltyEligible", true)
+            val nominal = listOf("humanityLossTypical", "humanityLossPreset", "humanityLoss")
+                .firstNotNullOfOrNull { k -> item.opt(k)?.toString()?.toIntOrNull() } ?: 0
+            val classification = item.optString("classification", item.optString("type", "")).lowercase()
+            val borgware = item.optBoolean("borgware", false) || classification == "borgware"
+            totalPenalty += penalty(nominal, borgware, medicalGrade, eligible)
+        }
+        return (baseEmp * 10 - totalPenalty).coerceAtLeast(0)
+    }
 }
 
 // Native Role advancement mirrors the reviewed JS adapter. No state mutation on rejection.
